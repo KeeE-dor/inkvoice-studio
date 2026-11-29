@@ -64,37 +64,73 @@ def _extract_cover(book: epub.EpubBook, cover_out_dir: Path | None) -> str:
     return str(out_path)
 
 
-def _extract_html_text_and_title(html_bytes: bytes) -> tuple[str, str]:
-    soup = BeautifulSoup(html_bytes, "lxml")
+_BLOCK_TAGS = ("p", "div", "h1", "h2", "h3", "h4", "blockquote", "li")
+_HEADING_TAGS = ("h1", "h2", "h3", "h4")
+
+
+def _extract_html_sections(html_bytes: bytes, default_title: str) -> list[tuple[str, str]]:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        soup = BeautifulSoup(html_bytes, "lxml")
+
     for tag in soup(["script", "style", "nav"]):
         tag.decompose()
+    for br in soup.find_all("br"):
+        br.replace_with("\n")
 
-    heading = ""
-    for h_tag in ("h1", "h2", "h3", "title"):
-        el = soup.find(h_tag)
-        if el:
-            t = el.get_text(" ", strip=True)
-            if t and len(t) <= 60:
-                heading = t
-                break
-
-    paragraphs: list[str] = []
     body = soup.body or soup
-    block_tags = body.find_all(["p", "h1", "h2", "h3", "h4", "blockquote", "li"])
-    if block_tags:
-        for el in block_tags:
-            # 跳过包含子块级元素的容器，避免文本重复
-            if el.find(["p", "blockquote", "li"]):
-                continue
-            txt = el.get_text("", strip=True)
-            if txt:
-                paragraphs.append(txt)
-    else:
+    all_blocks = body.find_all(list(_BLOCK_TAGS))
+    leaf_blocks = [el for el in all_blocks if el.find(list(_BLOCK_TAGS)) is None]
+
+    if not leaf_blocks:
         raw = body.get_text("\n")
         paragraphs = [line.strip() for line in raw.splitlines() if line.strip()]
+        text = normalize_novel_text("\n\n".join(paragraphs))
+        return [(default_title, text)] if text else []
 
-    text = normalize_novel_text("\n\n".join(paragraphs))
-    return heading, text
+    sections: list[tuple[str, list[str]]] = []
+    cur_heading = ""
+    cur_paragraphs: list[str] = []
+
+    def _cur_char_count() -> int:
+        return sum(len(p.replace("\n", "").replace(" ", "")) for p in cur_paragraphs)
+
+    for el in leaf_blocks:
+        raw_txt = el.get_text("", strip=False)
+        lines = [ln.strip() for ln in raw_txt.splitlines() if ln.strip()]
+        if not lines:
+            continue
+        txt = "\n".join(lines)
+
+        if el.name in _HEADING_TAGS and len(txt) <= 60:
+            if cur_paragraphs and _cur_char_count() >= 15:
+                sections.append((cur_heading or default_title, cur_paragraphs))
+                cur_paragraphs = []
+                cur_heading = txt
+            else:
+                # 尚未累积正文时遇到新标题（例如卷名后紧跟第一章标题），直接更新当前标题
+                cur_heading = txt
+                cur_paragraphs = []
+        else:
+            cur_paragraphs.append(txt)
+
+    if cur_paragraphs:
+        sections.append((cur_heading or default_title, cur_paragraphs))
+
+    # 若并非多章合集文件（有效章节不足 2 节），合并回单章，避免正文小标题误切分
+    meaningful = [s for s in sections if sum(len(p) for p in s[1]) >= 40]
+    if len(sections) > 1 and len(meaningful) < 2:
+        merged_title = sections[0][0] or default_title
+        merged_paras = [p for _t, ps in sections for p in ps]
+        text = normalize_novel_text("\n\n".join(merged_paras))
+        return [(merged_title, text)] if text else []
+
+    out: list[tuple[str, str]] = []
+    for title, paras in sections:
+        text = normalize_novel_text("\n\n".join(paras))
+        if text:
+            out.append((title or default_title, text))
+    return out
 
 
 def _is_noise_page(title: str, text: str) -> bool:
@@ -139,28 +175,32 @@ def parse_epub_book(path: Path, cover_out_dir: Path | None = None) -> ParsedBook
         if href in seen_hrefs:
             continue
         seen_hrefs.add(href)
-
-        heading, text = _extract_html_text_and_title(item.get_content())
-        toc_title = toc_map.get(href) or toc_map.get(Path(href).name) or ""
-        chap_title = toc_title or heading or f"章节 {len(chapters) + 1}"
-
-        if _is_noise_page(chap_title, text):
+        if str(sid).lower() == "nav" or Path(href).name.lower() == "nav.xhtml":
             continue
 
-        # 去掉正文开头与章节标题完全重复的第一行，避免双遍朗读标题
-        lines = text.split("\n")
-        if lines and lines[0].strip() == chap_title.strip() and len(lines) > 1:
-            body_text = "\n".join(lines[1:]).strip()
-            if body_text:
-                text = body_text
+        toc_title = toc_map.get(href) or toc_map.get(Path(href).name) or ""
+        fallback_title = toc_title or f"章节 {len(chapters) + 1}"
+        sections = _extract_html_sections(item.get_content(), fallback_title)
 
-        chapters.append(
-            ParsedChapter(
-                volume_title=book_title,
-                title=chap_title,
-                raw_text=text,
+        for idx, (sec_heading, text) in enumerate(sections):
+            chap_title = (toc_title or sec_heading or f"章节 {len(chapters) + 1}") if len(sections) == 1 else (sec_heading or f"章节 {len(chapters) + 1}")
+            if _is_noise_page(chap_title, text):
+                continue
+
+            # 去掉正文开头与章节标题完全重复的第一行，避免双遍朗读标题
+            lines = text.split("\n")
+            if lines and lines[0].strip() == chap_title.strip() and len(lines) > 1:
+                body_text = "\n".join(lines[1:]).strip()
+                if body_text:
+                    text = body_text
+
+            chapters.append(
+                ParsedChapter(
+                    volume_title=book_title,
+                    title=chap_title,
+                    raw_text=text,
+                )
             )
-        )
 
     return ParsedBook(
         title=book_title,

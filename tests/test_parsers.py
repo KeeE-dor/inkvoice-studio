@@ -107,3 +107,36 @@ def test_parse_epub_book_with_chapters_and_cover(tmp_path: Path):
     assert parsed.chapters[0].title == "第一章 剑起"
     assert "“拔剑吧！”林风喝道。" in parsed.chapters[0].raw_text
     assert not parsed.chapters[0].raw_text.startswith("第一章 剑起")
+
+
+def test_parse_single_spine_div_br_light_novel_epub(tmp_path: Path):
+    book = epub.EpubBook()
+    book.set_identifier("id-002")
+    book.set_title("第一卷 轻小说测试")
+    book.set_language("zh")
+
+    vol = epub.EpubHtml(title="第一卷", file_name="Volume_0.xhtml", lang="zh")
+    vol.content = (
+        "<html><body>"
+        '<div class="volumetitle"><h2>第一卷 轻小说测试</h2></div>'
+        '<div class="chaptertitle"><div id="chapter_1"><h3>序章</h3></div></div>'
+        '<div class="chaptercontent">清晨的阳光照进教室，少女站在窗边看着操场上奔跑的同学。<br/><br/>“你终于来了啊，今天可不能再迟到了，社团活动马上就要开始了。”她笑着说道，随后转身递过便当盒。</div>'
+        '<div class="chaptertitle"><div id="chapter_2"><h3>第一章 新的开始</h3></div></div>'
+        '<div class="chaptercontent">放学后的社团活动室里一片吵闹，大家正围在长桌旁边讨论周末的安排。<br/><br/>“谁把我放在桌上的草莓蛋糕吃掉了！明明贴了名字的！”她气鼓鼓地拍着桌子质问大家。</div>'
+        "</body></html>"
+    )
+    book.add_item(vol)
+    book.toc = (epub.Link("Volume_0.xhtml#chapter_1", "序章", "c1"), epub.Link("Volume_0.xhtml#chapter_2", "第一章 新的开始", "c2"))
+    book.add_item(epub.EpubNcx())
+    book.add_item(epub.EpubNav())
+    book.spine = ["nav", vol]
+
+    epub_path = tmp_path / "ln_book.epub"
+    epub.write_epub(str(epub_path), book)
+
+    parsed = parse_ebook_file(epub_path)
+    assert len(parsed.chapters) == 2
+    assert parsed.chapters[0].title == "序章"
+    assert "“你终于来了啊，今天可不能再迟到了，社团活动马上就要开始了。”" in parsed.chapters[0].raw_text
+    assert parsed.chapters[1].title == "第一章 新的开始"
+    assert "“谁把我放在桌上的草莓蛋糕吃掉了！明明贴了名字的！”" in parsed.chapters[1].raw_text
