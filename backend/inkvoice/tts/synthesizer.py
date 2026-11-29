@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from inkvoice import db
+from inkvoice.audio.processor import normalize_wav_bytes
 from inkvoice.tts.factory import build_tts_client_from_settings
 
 logger = logging.getLogger("inkvoice.tts")
@@ -90,6 +91,7 @@ async def synthesize_single_line(line_id: str) -> dict[str, Any]:
         voice_prompt=line.get("voice_prompt", ""),
     )
     duration_ms, warning = check_audio_qc(wav_bytes, line["tts_text"])
+    wav_bytes = normalize_wav_bytes(wav_bytes)
     out_path.write_bytes(wav_bytes)
 
     updated = db.update_script_line(
@@ -224,7 +226,7 @@ def _persist_group_audio(
     first = group[0]
     out_path = p_dir / "audio" / first["chapter_id"] / f"{first['id']}.wav"
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_bytes(wav_bytes)
+    out_path.write_bytes(normalize_wav_bytes(wav_bytes))
     db.update_script_line(
         first["id"],
         audio_path=str(out_path),

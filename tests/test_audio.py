@@ -118,3 +118,55 @@ async def test_export_mp3_m4b_lrc_srt(tmp_path: Path, monkeypatch):
     assert "01_第一卷合集.m4b" in bundle_names
     assert "01_第一卷合集.lrc" in bundle_names
     assert "01_第一卷合集.srt" in bundle_names
+
+
+def _wav_rms_and_peak(wav_bytes: bytes) -> tuple[float, int]:
+    import array as _arr
+
+    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+        pcm = wf.readframes(wf.getnframes())
+    samples = _arr.array("h")
+    samples.frombytes(pcm)
+    active = [s for s in samples if abs(s) >= 220] or list(samples)
+    rms = math.sqrt(sum(s * s for s in active) / len(active))
+    peak = max(abs(s) for s in samples)
+    return rms, peak
+
+
+def _pcm_rms_and_peak(pcm_bytes: bytes) -> tuple[float, int]:
+    import array as _arr
+
+    samples = _arr.array("h")
+    samples.frombytes(pcm_bytes)
+    active = [s for s in samples if abs(s) >= 220] or list(samples)
+    rms = math.sqrt(sum(s * s for s in active) / len(active))
+    peak = max(abs(s) for s in samples)
+    return rms, peak
+
+
+def test_per_line_loudness_normalization_equalizes_quiet_and_loud_voices(tmp_path: Path):
+    from inkvoice.audio.processor import normalize_wav_bytes
+
+    quiet_wav = _make_sine_wav_bytes(duration_ms=800, amp=1200)
+    loud_wav = _make_sine_wav_bytes(duration_ms=800, amp=22000)
+
+    norm_quiet = normalize_wav_bytes(quiet_wav)
+    norm_loud = normalize_wav_bytes(loud_wav)
+    q_rms, q_peak = _wav_rms_and_peak(norm_quiet)
+    l_rms, l_peak = _wav_rms_and_peak(norm_loud)
+    assert abs(q_rms - l_rms) / max(q_rms, l_rms) < 0.15
+    assert q_peak <= 31000
+    assert l_peak <= 31000
+
+    quiet_path = tmp_path / "quiet.wav"
+    loud_path = tmp_path / "loud.wav"
+    quiet_path.write_bytes(quiet_wav)
+    loud_path.write_bytes(loud_wav)
+
+    q_pcm, _ = load_and_trim_wav(quiet_path)
+    l_pcm, _ = load_and_trim_wav(loud_path)
+    q_trim_rms, q_trim_peak = _pcm_rms_and_peak(q_pcm)
+    l_trim_rms, l_trim_peak = _pcm_rms_and_peak(l_pcm)
+    assert abs(q_trim_rms - l_trim_rms) / max(q_trim_rms, l_trim_rms) < 0.15
+    assert q_trim_peak <= 31000
+    assert l_trim_peak <= 31000

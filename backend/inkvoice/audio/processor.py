@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import array
 import io
+import math
 import wave
 from pathlib import Path
 from typing import Any
 
 TARGET_SAMPLE_RATE = 24000
+TARGET_SPEECH_RMS = 4125.0
+PEAK_LIMIT = 30145.0
 
 
 def _resample_pcm_mono16(samples: array.array, src_rate: int, dst_rate: int) -> array.array:
@@ -28,12 +31,83 @@ def _resample_pcm_mono16(samples: array.array, src_rate: int, dst_rate: int) -> 
     return out
 
 
+def normalize_pcm_rms(
+    samples: array.array,
+    *,
+    target_rms: float = TARGET_SPEECH_RMS,
+    silence_threshold: int = 220,
+    min_gain: float = 0.25,
+    max_gain: float = 6.0,
+    peak_limit: float = PEAK_LIMIT,
+) -> array.array:
+    """按有声段均方根（RMS）将单句音频响度拉齐到统一目标电平，并防止削波破音。"""
+    if not samples:
+        return samples
+    active = [s for s in samples if abs(s) >= silence_threshold]
+    basis = active if len(active) >= 10 else samples
+    active_rms = math.sqrt(sum(s * s for s in basis) / len(basis))
+    if active_rms < 35.0:
+        return samples
+
+    gain = max(min_gain, min(max_gain, target_rms / active_rms))
+    max_abs = max(abs(s) for s in samples)
+    if max_abs > 0 and max_abs * gain > peak_limit:
+        gain = min(gain, peak_limit / max_abs)
+
+    if abs(gain - 1.0) < 0.03:
+        return samples
+
+    out = array.array("h")
+    for s in samples:
+        scaled = int(round(s * gain))
+        if scaled > 32767:
+            scaled = 32767
+        elif scaled < -32768:
+            scaled = -32768
+        out.append(scaled)
+    return out
+
+
+def normalize_wav_bytes(
+    wav_bytes: bytes,
+    *,
+    target_rms: float = TARGET_SPEECH_RMS,
+) -> bytes:
+    """对内存中的 16-bit WAV 音频执行峰值安全响度均衡，保持原始采样率与声道数不变。"""
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            nchannels = wf.getnchannels()
+            sampwidth = wf.getsampwidth()
+            framerate = wf.getframerate()
+            nframes = wf.getnframes()
+            if sampwidth != 2 or nframes == 0:
+                return wav_bytes
+            pcm = wf.readframes(nframes)
+    except Exception:
+        return wav_bytes
+
+    samples = array.array("h")
+    samples.frombytes(pcm)
+    normalized = normalize_pcm_rms(samples, target_rms=target_rms)
+    if normalized is samples:
+        return wav_bytes
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as out_wf:
+        out_wf.setnchannels(nchannels)
+        out_wf.setsampwidth(sampwidth)
+        out_wf.setframerate(framerate)
+        out_wf.writeframes(normalized.tobytes())
+    return buf.getvalue()
+
+
 def load_and_trim_wav(
     wav_path: Path,
     *,
     silence_threshold: int = 220,
     keep_pad_ms: int = 55,
     target_rate: int = TARGET_SAMPLE_RATE,
+    normalize_loudness: bool = True,
 ) -> tuple[bytes, int]:
     """读取单句 WAV，转 24kHz 单声道 16-bit PCM 并温和裁剪首尾过长静音。"""
     raw = wav_path.read_bytes()
@@ -75,6 +149,8 @@ def load_and_trim_wav(
     trim_start = max(0, start - pad)
     trim_end = min(n, end + 1 + pad)
     trimmed = samples[trim_start:trim_end]
+    if normalize_loudness:
+        trimmed = normalize_pcm_rms(trimmed, silence_threshold=silence_threshold)
     duration_ms = int((len(trimmed) / target_rate) * 1000)
     return trimmed.tobytes(), duration_ms
 
