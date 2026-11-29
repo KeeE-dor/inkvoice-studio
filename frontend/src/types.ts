@@ -23,6 +23,7 @@ export interface AppSettings {
   tts_openai_keep_inline_tags: string;
   tts_openai_voices: string;
   tts_multi_speaker?: string;
+  drama3_multi_speaker?: string;
   drama3_base_url?: string;
 }
 

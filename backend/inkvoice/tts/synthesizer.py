@@ -157,11 +157,12 @@ async def synthesize_project_chapters(
 
     cfg = db.get_all_settings()
     client, concurrency = build_tts_client_from_settings()
-    use_multi_speaker = (
-        str(cfg.get("tts_multi_speaker", "true")).strip().lower() in ("1", "true", "yes", "on")
-        and hasattr(client, "synthesize_multi_speaker")
-        and getattr(client, "supports_multi_speaker_batching", True)
-    )
+    provider = str(cfg.get("tts_provider", "")).strip().lower()
+    if provider == "drama3":
+        multi_speaker_enabled = str(cfg.get("drama3_multi_speaker", "false")).strip().lower() in ("1", "true", "yes", "on")
+    else:
+        multi_speaker_enabled = str(cfg.get("tts_multi_speaker", "true")).strip().lower() in ("1", "true", "yes", "on")
+    use_multi_speaker = multi_speaker_enabled and hasattr(client, "synthesize_multi_speaker")
     all_chapters = db.list_chapters(project_id, include_raw=False)
     if chapter_ids:
         target_set = set(chapter_ids)
@@ -199,8 +200,15 @@ async def synthesize_project_chapters(
     multi_speaker_supported = use_multi_speaker
 
     max_speakers = max(2, int(getattr(client, "max_multi_speaker_voices", 2)))
+    batch_max_chars = 320 if provider == "drama3" else 850
+    batch_max_lines = 4 if provider == "drama3" else 12
     batches = (
-        group_lines_for_multi_speaker(target_lines, max_speakers=max_speakers)
+        group_lines_for_multi_speaker(
+            target_lines,
+            max_chars=batch_max_chars,
+            max_lines=batch_max_lines,
+            max_speakers=max_speakers,
+        )
         if use_multi_speaker
         else [[ln] for ln in target_lines]
     )

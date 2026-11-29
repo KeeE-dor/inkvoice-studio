@@ -34,6 +34,9 @@ export const SynthExport: React.FC<Props> = ({
   const [bundles, setBundles] = useState<ExportBundleDraft[]>([]);
   const [rangeInput, setRangeInput] = useState('1-5');
   const [lastAnchorIdx, setLastAnchorIdx] = useState<number | null>(null);
+  const [ttsProvider, setTtsProvider] = useState<string>('drama3');
+  const [multiSpeakerEnabled, setMultiSpeakerEnabled] = useState<boolean>(false);
+  const [savingMultiSpeaker, setSavingMultiSpeaker] = useState<boolean>(false);
 
   const loadExports = async () => {
     try {
@@ -44,9 +47,43 @@ export const SynthExport: React.FC<Props> = ({
     }
   };
 
+  const loadMultiSpeakerSetting = async () => {
+    try {
+      const res = await api.getSettings();
+      const cfg = res.settings;
+      const provider = (cfg.tts_provider || 'drama3').toLowerCase();
+      setTtsProvider(provider);
+      setMultiSpeakerEnabled(
+        provider === 'drama3'
+          ? cfg.drama3_multi_speaker === 'true'
+          : cfg.tts_multi_speaker !== 'false'
+      );
+    } catch {
+      // ignore
+    }
+  };
+
   useEffect(() => {
     loadExports();
+    loadMultiSpeakerSetting();
   }, [project.id]);
+
+  const toggleMultiSpeaker = async (enabled: boolean) => {
+    setMultiSpeakerEnabled(enabled);
+    setSavingMultiSpeaker(true);
+    try {
+      if (ttsProvider === 'drama3') {
+        await api.updateSettings({ drama3_multi_speaker: enabled ? 'true' : 'false' });
+      } else {
+        await api.updateSettings({ tts_multi_speaker: enabled ? 'true' : 'false' });
+      }
+    } catch (e: unknown) {
+      setMultiSpeakerEnabled(!enabled);
+      alert(`保存多角色打包开关失败：${(e as Error).message}`);
+    } finally {
+      setSavingMultiSpeaker(false);
+    }
+  };
 
   const totalLines = chapters.reduce((acc, c) => acc + c.line_count, 0);
   const doneLines = chapters.reduce((acc, c) => acc + c.done_line_count, 0);
@@ -305,6 +342,24 @@ export const SynthExport: React.FC<Props> = ({
               );
             })}
           </div>
+
+          <label className="mb-3 flex cursor-pointer items-center gap-2 rounded-lg border border-stone-200 bg-stone-50 px-3 py-2 text-xs text-stone-700">
+            <input
+              type="checkbox"
+              checked={multiSpeakerEnabled}
+              disabled={savingMultiSpeaker}
+              onChange={(e) => toggleMultiSpeaker(e.target.checked)}
+              className="rounded border-stone-300 text-amber-600"
+            />
+            <span>
+              启用多角色打包对话
+              <span className="ml-1 text-stone-500">
+                {ttsProvider === 'drama3'
+                  ? '（Drama 3 默认关闭；开启后将相邻 2~3 个角色合并生成，耗时和显存占用会明显增加）'
+                  : '（单次请求合成多句对话，可减少请求数）'}
+              </span>
+            </span>
+          </label>
 
           <button
             onClick={handleSynthesize}

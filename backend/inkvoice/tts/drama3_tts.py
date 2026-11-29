@@ -37,8 +37,7 @@ class Drama3TTSClient:
     """对接 nkxx188/Drama3-Studio 本地服务（默认 http://127.0.0.1:8879）。"""
 
     supports_voice_design = True
-    supports_multi_speaker_batching = False
-    max_multi_speaker_voices = 8
+    max_multi_speaker_voices = 3
 
     def __init__(
         self,

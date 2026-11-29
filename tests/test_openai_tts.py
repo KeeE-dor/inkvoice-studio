@@ -520,7 +520,7 @@ async def test_drama3_tts_client_end_to_end(tmp_path: Path, monkeypatch):
     assert vid == "custom_d3_1"
     assert d_audio[:4] == b"RIFF"
     assert seen_jobs[2]["mode"] == "design"
-    assert client.supports_multi_speaker_batching is False
+    assert client.max_multi_speaker_voices == 3
 
 
 @pytest.mark.asyncio

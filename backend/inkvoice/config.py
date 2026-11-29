@@ -48,6 +48,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "tts_openai_keep_inline_tags": "true",
     "tts_openai_voices": "",
     "tts_multi_speaker": "true",
+    "drama3_multi_speaker": "false",
     "drama3_base_url": "http://127.0.0.1:8879",
 }
 

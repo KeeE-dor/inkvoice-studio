@@ -470,6 +470,19 @@ export const SettingsModal: React.FC<Props> = ({ open, settings, onClose, onSave
                     className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
                   />
                 </label>
+                <label className="flex items-center gap-2 text-xs text-stone-700 sm:col-span-2">
+                  <input
+                    type="checkbox"
+                    checked={form.drama3_multi_speaker === 'true'}
+                    onChange={(e) =>
+                      setForm({ ...form, drama3_multi_speaker: e.target.checked ? 'true' : 'false' })
+                    }
+                    className="rounded border-stone-300 text-amber-600"
+                  />
+                  <span>
+                    启用多角色打包对话（Scene Joint，默认关闭；开启后将相邻 2~3 个角色合并生成，但显存占用较高且单批耗时较长）
+                  </span>
+                </label>
               </div>
             ) : form.tts_provider === 'openai_compatible' ? (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

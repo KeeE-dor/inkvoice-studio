@@ -32,6 +32,7 @@ class SettingsUpdate(BaseModel):
     tts_openai_keep_inline_tags: str | None = None
     tts_openai_voices: str | None = None
     tts_multi_speaker: str | None = None
+    drama3_multi_speaker: str | None = None
     drama3_base_url: str | None = None
 
 
