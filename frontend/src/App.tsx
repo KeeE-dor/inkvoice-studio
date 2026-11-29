@@ -401,8 +401,14 @@ export function App() {
                 {isOneClick && (
                   <div className="flex flex-wrap items-center gap-2">
                     {oneClickStages.map((st) => {
-                      const done = activeStageIdx > st.idx;
-                      const current = activeStageIdx === st.idx && activeJob.status === 'running';
+                      const inParallel =
+                        activeJob.status === 'running' &&
+                        activeJob.progress >= 180 &&
+                        activeJob.progress < 920;
+                      const done = inParallel ? st.idx < 1 : activeStageIdx > st.idx;
+                      const current = inParallel
+                        ? st.idx === 1 || st.idx === 2
+                        : activeStageIdx === st.idx && activeJob.status === 'running';
                       return (
                         <span
                           key={st.idx}

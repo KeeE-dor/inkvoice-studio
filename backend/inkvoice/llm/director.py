@@ -146,6 +146,7 @@ async def direct_chapters(
     enable_review: bool = True,
     progress_cb: ProgressCallback | None = None,
     cancel_event: asyncio.Event | None = None,
+    on_chapter_done: Callable[[str], Awaitable[None] | None] | None = None,
 ) -> dict[str, Any]:
     project = db.get_project(project_id)
     if not project:
@@ -201,6 +202,10 @@ async def direct_chapters(
 
         if not force and ch["script_status"] == "done" and ch.get("line_count", 0) > 0:
             done_cnt += 1
+            if on_chapter_done is not None:
+                res = on_chapter_done(ch["id"])
+                if asyncio.iscoroutine(res):
+                    await res
             await _emit(progress_cb, done_cnt, total, f"跳过已编排章节：{ch['title']}")
             continue
 
@@ -304,6 +309,10 @@ async def direct_chapters(
         db.update_chapter(ch["id"], script_status="done", synth_status="pending")
         total_lines_created += len(saved_lines)
         done_cnt += 1
+        if on_chapter_done is not None:
+            res = on_chapter_done(ch["id"])
+            if asyncio.iscoroutine(res):
+                await res
         await _emit(progress_cb, done_cnt, total, f"已完成剧本编排：{ch['title']}（{len(saved_lines)} 句）")
 
     return {"chapters_directed": done_cnt, "total_lines": total_lines_created}

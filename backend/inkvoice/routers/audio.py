@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -150,26 +151,81 @@ async def one_click_generate(project_id: str, body: OneClickRequest | None = Non
         if cancel.is_set():
             return {"cancelled": True}
 
-        await cb(180, 1000, "[2/4 剧本编排] 正在进行 AI 剧本导演编排...")
-        await direct_chapters(
-            project_id,
-            chapter_ids=req.chapter_ids,
-            force=False,
-            enable_review=req.enable_review,
-            progress_cb=_stage_cb(180, 170, "[2/4 剧本编排]"),
-            cancel_event=cancel,
+        all_chapters = db.list_chapters(project_id, include_raw=False)
+        target_ch_count = (
+            len([c for c in all_chapters if c["id"] in set(req.chapter_ids)])
+            if req.chapter_ids
+            else len(all_chapters)
         )
-        if cancel.is_set():
-            return {"cancelled": True}
+        target_ch_count = max(1, target_ch_count)
 
-        await cb(350, 1000, "[3/4 语音合成] 正在批量合成角色语音...")
-        await synthesize_project_chapters(
-            project_id,
-            chapter_ids=req.chapter_ids,
-            only_pending_or_warnings=True,
-            progress_cb=_stage_cb(350, 570, "[3/4 语音合成]"),
-            cancel_event=cancel,
-        )
+        chapter_queue: asyncio.Queue[str | None] = asyncio.Queue()
+        directed_done = 0
+        synth_done = 0
+        cur_synth_ratio = 0.0
+        latest_dir_msg = "准备编排剧本..."
+        latest_syn_msg = "等待首章编排完成..."
+
+        async def _emit_pipeline() -> None:
+            dir_ratio = min(1.0, directed_done / target_ch_count)
+            syn_ratio = min(1.0, (synth_done + cur_synth_ratio) / target_ch_count)
+            pct = 180 + int(round(170 * dir_ratio + 570 * syn_ratio))
+            await cb(
+                pct,
+                1000,
+                f"[2~3/4 编排合成并行] 编排 {directed_done}/{target_ch_count} 章 | 合成 {synth_done}/{target_ch_count} 章：{latest_syn_msg}",
+            )
+
+        async def _director_producer() -> None:
+            nonlocal directed_done, latest_dir_msg
+
+            async def _dir_cb(p: int, t: int, m: str) -> None:
+                nonlocal directed_done, latest_dir_msg
+                if t > 0:
+                    directed_done = p
+                latest_dir_msg = m
+                await _emit_pipeline()
+
+            try:
+                await direct_chapters(
+                    project_id,
+                    chapter_ids=req.chapter_ids,
+                    force=False,
+                    enable_review=req.enable_review,
+                    progress_cb=_dir_cb,
+                    cancel_event=cancel,
+                    on_chapter_done=lambda cid: chapter_queue.put(cid),
+                )
+            finally:
+                await chapter_queue.put(None)
+
+        async def _synth_consumer() -> None:
+            nonlocal synth_done, cur_synth_ratio, latest_syn_msg
+
+            async def _syn_cb(p: int, t: int, m: str) -> None:
+                nonlocal cur_synth_ratio, latest_syn_msg
+                cur_synth_ratio = min(1.0, max(0.0, (p / t) if t > 0 else 0.0))
+                latest_syn_msg = m
+                await _emit_pipeline()
+
+            while True:
+                cid = await chapter_queue.get()
+                if cid is None or cancel.is_set():
+                    break
+                cur_synth_ratio = 0.0
+                await synthesize_project_chapters(
+                    project_id,
+                    chapter_ids=[cid],
+                    only_pending_or_warnings=True,
+                    progress_cb=_syn_cb,
+                    cancel_event=cancel,
+                )
+                synth_done += 1
+                cur_synth_ratio = 0.0
+                await _emit_pipeline()
+
+        await cb(180, 1000, "[2~3/4 编排合成并行] 正在启动剧本编排与语音合成流水线...")
+        await asyncio.gather(_director_producer(), _synth_consumer())
         if cancel.is_set():
             return {"cancelled": True}
 
