@@ -3,6 +3,7 @@ import { BookOpen, Clapperboard, Headphones, Loader2, Rocket, Settings, Sparkles
 import { api } from './api';
 import { AudioPlayerBar } from './components/AudioPlayerBar';
 import { CastStudio } from './components/CastStudio';
+import { OneClickModal } from './components/OneClickModal';
 import { ProjectLibrary } from './components/ProjectLibrary';
 import { ScriptWorkbench } from './components/ScriptWorkbench';
 import { SettingsModal } from './components/SettingsModal';
@@ -30,6 +31,7 @@ const STEPS: { id: StepTab; label: string; icon: React.ReactNode }[] = [
 export function App() {
   const [step, setStep] = useState<StepTab>('library');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [oneClickOpen, setOneClickOpen] = useState(false);
   const [settings, setSettings] = useState<AppSettings>({
     llm_base_url: '',
     llm_api_key: '',
@@ -164,22 +166,21 @@ export function App() {
       : Boolean(settings.gemini_api_key);
   const keysReady = Boolean(settings.llm_api_key && ttsKeyReady);
 
-  const handleOneClickGenerate = async () => {
+  const handleOneClickGenerate = () => {
     if (!currentProject) return;
     if (!keysReady) {
       alert('请先在右上角「设置」中配置好 LLM 与 TTS 接口参数。');
       setSettingsOpen(true);
       return;
     }
-    if (
-      !confirm(
-        `确定要对《${currentProject.title}》一键全自动生成有声书吗？\n\n将依次自动执行：\n1. 剧情分析与角色提取\n2. 智能分配音色\n3. AI 剧本导演编排\n4. 语音合成与成品导出（已完成的章节会自动跳过）`
-      )
-    ) {
-      return;
-    }
+    setOneClickOpen(true);
+  };
+
+  const handleStartOneClick = async (opts: { chapter_ids?: string[]; formats: string[] }) => {
+    if (!currentProject) return;
     try {
-      const res = await api.oneClickGenerate(currentProject.id);
+      const res = await api.oneClickGenerate(currentProject.id, opts);
+      setOneClickOpen(false);
       handleTrackJob(res.job, async () => {
         await loadCurrentProject(currentProject.id);
         setStep('export');
@@ -245,7 +246,7 @@ export function App() {
                 title="自动完成：分析选角 → 分配音色 → 剧本编排 → 语音合成 → 导出成品"
               >
                 <Rocket className="h-3.5 w-3.5" />
-                一键生成全书
+                一键生成
               </button>
             )}
             <button
@@ -374,6 +375,14 @@ export function App() {
         settings={settings}
         onClose={() => setSettingsOpen(false)}
         onSaved={(next) => setSettings(next)}
+      />
+
+      <OneClickModal
+        open={oneClickOpen}
+        projectTitle={currentProject?.title || ''}
+        chapters={chapters}
+        onClose={() => setOneClickOpen(false)}
+        onStart={handleStartOneClick}
       />
 
       <AudioPlayerBar
