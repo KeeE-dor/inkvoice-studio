@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from fastapi import APIRouter, HTTPException
 
 from inkvoice import db
@@ -202,32 +203,64 @@ async def design_all_voices(project_id: str) -> dict:
     return {"job": job}
 
 
-def _heuristic_match_voice(ch: dict, pool: list[str], used: set[str]) -> str:
+_FEMALE_VOICE_RE = re.compile(r"(_女_|/女/|女/|女声|少女|御姐|萝莉|大妈|老太|阿姨|女性|\bfemale\b)", re.IGNORECASE)
+_MALE_VOICE_RE = re.compile(r"(_男_|/男/|男/|男声|大叔|正太|老头|男性|\bmale\b)", re.IGNORECASE)
+
+
+def _infer_voice_gender(vid: str, hint: str = "") -> str:
+    combined = f"{vid} {hint}".strip()
+    is_female = bool(_FEMALE_VOICE_RE.search(combined))
+    is_male = bool(_MALE_VOICE_RE.search(combined))
+    if is_female and not is_male:
+        return "female"
+    if is_male and not is_female:
+        return "male"
+    return "neutral"
+
+
+def _is_gender_compatible(char_gender: str, vid: str, hint: str = "") -> bool:
+    cg = (char_gender or "neutral").strip().lower()
+    if cg not in ("male", "female"):
+        return True
+    vg = _infer_voice_gender(vid, hint)
+    return vg == "neutral" or vg == cg
+
+
+def _heuristic_match_voice(
+    ch: dict,
+    pool: list[str],
+    used: set[str],
+    hints: dict[str, str] | None = None,
+) -> str:
     gender = (ch.get("gender") or "neutral").lower()
     age = (ch.get("age_group") or "adult").lower()
     role = (ch.get("role_tier") or "supporting").lower()
+    hints = hints or {}
 
-    def _score(vid: str) -> tuple[int, int]:
-        v_low = vid.lower()
+    def _score(vid: str) -> tuple[int, int, int]:
+        hint = hints.get(vid, "")
+        combined = f"{vid} {hint}"
+        v_gender = _infer_voice_gender(vid, hint)
+        if gender in ("male", "female"):
+            if v_gender == gender:
+                gender_rank = 2
+            elif v_gender == "neutral":
+                gender_rank = 1
+            else:
+                gender_rank = 0
+        else:
+            gender_rank = 1
+
         score = 0
-        if gender == "female" and ("_女_" in vid or "女声" in vid):
-            score += 10
-        elif gender == "male" and ("_男_" in vid or "男声" in vid):
-            score += 10
-        elif gender == "female" and ("_男_" in vid or "男声" in vid):
-            score -= 10
-        elif gender == "male" and ("_女_" in vid or "女声" in vid):
-            score -= 10
-
-        if role == "narrator" and ("中年" in vid or "标准_" in vid):
+        if role == "narrator" and ("中年" in combined or "标准_" in combined):
             score += 5
-        if age == "elder" and "老年" in vid:
+        if age == "elder" and ("老年" in combined or "老头" in combined or "老太" in combined):
             score += 4
-        elif age in ("teen", "child") and "少年" in vid:
+        elif age in ("teen", "child") and ("少年" in combined or "少女" in combined or "正太" in combined):
             score += 4
-        elif age in ("adult", "middle") and "中年" in vid:
+        elif age in ("adult", "middle") and ("中年" in combined or "青年" in combined):
             score += 4
-        return (1 if vid not in used else 0, score)
+        return (gender_rank, 1 if vid not in used else 0, score)
 
     best = max(pool, key=_score)
     used.add(best)
@@ -301,6 +334,8 @@ async def auto_assign_voices(project_id: str) -> dict:
                     pass
         if not pool:
             pool = list(dict.fromkeys(raw_custom)) if raw_custom else [v["id"] for v in OPENAI_STANDARD_VOICES]
+            for v in OPENAI_STANDARD_VOICES:
+                hints.setdefault(v["id"], f"{v['gender']}, {v['style']}")
 
     if not pool:
         raise HTTPException(status_code=400, detail="当前所选 TTS 引擎没有可用音色，请先启动对应服务或同步音色。")
@@ -322,6 +357,7 @@ async def auto_assign_voices(project_id: str) -> dict:
         except Exception:
             pass
 
+    chars_by_id = {c["id"]: c for c in chars}
     assignments: dict[str, str] = {}
     pool_set = set(pool)
     if cfg.get("llm_api_key"):
@@ -367,14 +403,18 @@ async def auto_assign_voices(project_id: str) -> dict:
             if isinstance(raw_map, dict):
                 for cid, vid in raw_map.items():
                     if isinstance(vid, str) and vid.strip() in pool_set:
-                        assignments[str(cid)] = vid.strip()
+                        clean_vid = vid.strip()
+                        ch_obj = chars_by_id.get(str(cid))
+                        if ch_obj and not _is_gender_compatible(ch_obj.get("gender", "neutral"), clean_vid, hints.get(clean_vid, "")):
+                            continue
+                        assignments[str(cid)] = clean_vid
         except Exception:
             pass
 
     used: set[str] = set(assignments.values())
     updated = 0
     for c in chars:
-        vid = assignments.get(c["id"]) or _heuristic_match_voice(c, pool, used)
+        vid = assignments.get(c["id"]) or _heuristic_match_voice(c, pool, used, hints)
         db.update_character(c["id"], voice_id=vid, voice_source="prebuilt")
         updated += 1
 

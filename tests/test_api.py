@@ -289,6 +289,21 @@ def test_auto_assign_voices_endpoint(tmp_path: Path):
         assert by_id[c_narr["id"]] == "真人_男_中年_01"
         assert by_id[c_girl["id"]] == "真人_女_少年_02"
 
+        # 当男声已被占用、仍有未用过的女声时，新增男性龙套（警备士兵）也必须复用男声，绝不能被分配未用过的女声
+        c_soldier1 = client.post(
+            f"/api/projects/{pid}/characters",
+            json={"canonical_name": "警备士兵甲", "role_tier": "minor", "gender": "male", "age_group": "adult"},
+        ).json()["character"]
+        c_soldier2 = client.post(
+            f"/api/projects/{pid}/characters",
+            json={"canonical_name": "警备士兵乙", "role_tier": "minor", "gender": "male", "age_group": "adult"},
+        ).json()["character"]
+        r2 = client.post(f"/api/projects/{pid}/auto-assign-voices")
+        assert r2.status_code == 200
+        by_id2 = {c["id"]: c["voice_id"] for c in r2.json()["characters"]}
+        assert "男" in by_id2[c_soldier1["id"]]
+        assert "男" in by_id2[c_soldier2["id"]]
+
 
 def test_one_click_generate_end_to_end(tmp_path: Path, monkeypatch):
     import time
