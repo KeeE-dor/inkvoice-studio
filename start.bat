@@ -31,7 +31,7 @@ if not exist "frontend\dist\index.html" (
 
 echo [3/3] Launching InkVoice Studio...
 set "ACTIVE_TTS_PROVIDER="
-for /f "usebackq delims=" %%P in (`".venv\Scripts\python.exe" -c "from inkvoice import db; print(db.get_all_settings().get('tts_provider', 'gemini_native'))" 2^>nul`) do set "ACTIVE_TTS_PROVIDER=%%P"
+for /f "usebackq delims=" %%P in (`".venv\Scripts\python.exe" -c "from inkvoice import db; print(db.get_all_settings().get('tts_provider', 'drama3'))" 2^>nul`) do set "ACTIVE_TTS_PROVIDER=%%P"
 
 if /I "%ACTIVE_TTS_PROVIDER%"=="drama3" (
     if exist "drama3-studio\Drama3 Windows NVIDIA\start.bat" (

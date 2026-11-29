@@ -8,6 +8,7 @@ import io
 import logging
 import math
 import re
+import time
 import wave
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -143,6 +144,104 @@ def group_lines_for_multi_speaker(
     return groups
 
 
+def _format_eta(completed: int, total: int, elapsed_s: float) -> str:
+    """估算平均单句耗时与预计剩余时间。"""
+    if completed <= 0 or completed >= total or elapsed_s <= 0:
+        return ""
+    avg = elapsed_s / completed
+    rem = int(round(avg * (total - completed)))
+    if rem < 60:
+        eta_str = f"约 {rem} 秒"
+    elif rem < 3600:
+        eta_str = f"约 {rem // 60} 分 {rem % 60} 秒"
+    else:
+        eta_str = f"约 {rem // 3600} 小时 {(rem % 3600) // 60} 分"
+    return f"{avg:.1f}s/句，预计剩余 {eta_str}；"
+
+
+def group_lines_for_same_speaker(
+    lines: list[dict[str, Any]],
+    *,
+    max_chars: int = 160,
+    max_lines: int = 4,
+) -> list[list[dict[str, Any]]]:
+    """将同章且编号严格相邻的同角色同情绪短句合并，减少本地/远端推理次数。"""
+    groups: list[list[dict[str, Any]]] = []
+    cur: list[dict[str, Any]] = []
+    cur_chars = 0
+
+    for ln in lines:
+        txt_len = len((ln.get("tts_text") or "").strip())
+        if cur:
+            prev = cur[-1]
+            same_chapter = prev["chapter_id"] == ln["chapter_id"]
+            contiguous = int(ln.get("line_index", -1)) == int(prev.get("line_index", -1)) + 1
+            same_voice = (prev.get("voice_id") or "Charon").strip() == (ln.get("voice_id") or "Charon").strip()
+            same_style = (prev.get("style") or "").strip().lower() == (ln.get("style") or "").strip().lower()
+            same_prompt = (prev.get("voice_prompt") or "").strip() == (ln.get("voice_prompt") or "").strip()
+            can_merge = (
+                same_chapter
+                and contiguous
+                and same_voice
+                and same_style
+                and same_prompt
+                and len(cur) < max_lines
+                and (cur_chars + txt_len) <= max_chars
+            )
+        else:
+            can_merge = False
+
+        if can_merge:
+            cur.append(ln)
+            cur_chars += txt_len
+        else:
+            if cur:
+                groups.append(cur)
+            cur = [ln]
+            cur_chars = txt_len
+
+    if cur:
+        groups.append(cur)
+    return groups
+
+
+def _should_retry_qc(client: Any, warn: str) -> bool:
+    """避免与已开启内部静音重试的引擎（如 Drama 3）重复进行静音重试。"""
+    if not warn:
+        return False
+    if getattr(client, "handles_silence_retry", False) and "静音" in warn:
+        return False
+    return True
+
+
+def _persist_group_audio(
+    p_dir: Path,
+    group: list[dict[str, Any]],
+    wav_bytes: bytes,
+    duration_ms: int,
+    warn: str,
+) -> None:
+    first = group[0]
+    out_path = p_dir / "audio" / first["chapter_id"] / f"{first['id']}.wav"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(wav_bytes)
+    db.update_script_line(
+        first["id"],
+        audio_path=str(out_path),
+        duration_ms=duration_ms,
+        synth_status="done",
+        qc_warning=warn,
+    )
+    for rest in group[1:]:
+        db.update_script_line(
+            rest["id"],
+            audio_path=str(out_path),
+            duration_ms=0,
+            synth_status="done",
+            qc_warning=warn,
+        )
+
+
 async def synthesize_project_chapters(
     project_id: str,
     *,
@@ -197,11 +296,13 @@ async def synthesize_project_chapters(
     completed = 0
     warnings_cnt = 0
     errors_cnt = 0
+    started_at = time.monotonic()
     multi_speaker_supported = use_multi_speaker
 
     max_speakers = max(2, int(getattr(client, "max_multi_speaker_voices", 2)))
     batch_max_chars = 320 if provider == "drama3" else 850
     batch_max_lines = 4 if provider == "drama3" else 12
+    same_speaker_max_chars = 160 if provider == "drama3" else 220
     batches = (
         group_lines_for_multi_speaker(
             target_lines,
@@ -210,10 +311,28 @@ async def synthesize_project_chapters(
             max_speakers=max_speakers,
         )
         if use_multi_speaker
-        else [[ln] for ln in target_lines]
+        else group_lines_for_same_speaker(
+            target_lines,
+            max_chars=same_speaker_max_chars,
+            max_lines=4,
+        )
     )
-    mode_hint = f"，已启用多角色打包（{len(batches)} 次请求）" if use_multi_speaker and len(batches) < total else ""
+    if use_multi_speaker and len(batches) < total:
+        mode_hint = f"，已启用多角色打包（{len(batches)} 次请求）"
+    elif not use_multi_speaker and len(batches) < total:
+        mode_hint = f"，已合并相邻同角色短句（{len(batches)} 次请求）"
+    else:
+        mode_hint = ""
     await _emit(progress_cb, 0, total, f"开始批量配音合成（共 {total} 句，并发 {concurrency}{mode_hint}）...")
+
+    async def _emit_progress() -> None:
+        eta_hint = _format_eta(completed, total, time.monotonic() - started_at)
+        await _emit(
+            progress_cb,
+            completed,
+            total,
+            f"合成进度 {completed}/{total}（{eta_hint}异常提示 {warnings_cnt}，失败 {errors_cnt}）",
+        )
 
     async def synth_single_locked(ln: dict[str, Any]) -> None:
         nonlocal completed, warnings_cnt, errors_cnt
@@ -223,8 +342,6 @@ async def synthesize_project_chapters(
             if cancel_event and cancel_event.is_set():
                 return
             voice_id = ln.get("voice_id") or "Charon"
-            out_path = p_dir / "audio" / ln["chapter_id"] / f"{ln['id']}.wav"
-            out_path.parent.mkdir(parents=True, exist_ok=True)
             try:
                 wav_bytes = await client.synthesize_line(
                     text=ln["tts_text"],
@@ -233,8 +350,8 @@ async def synthesize_project_chapters(
                     voice_prompt=ln.get("voice_prompt", ""),
                 )
                 duration_ms, warn = check_audio_qc(wav_bytes, ln["tts_text"])
-                # 若声学 QC 触发异常（如漏读/静音），自动补录 1 次
-                if warn:
+                # 若声学 QC 触发异常（如漏读/截断；已内置静音重试的引擎跳过静音重录），自动补录 1 次
+                if _should_retry_qc(client, warn):
                     retry_bytes = await client.synthesize_line(
                         text=ln["tts_text"],
                         voice_id=voice_id,
@@ -245,16 +362,11 @@ async def synthesize_project_chapters(
                     if not r_warn or r_dur > duration_ms:
                         wav_bytes, duration_ms, warn = retry_bytes, r_dur, r_warn
 
-                out_path.write_bytes(wav_bytes)
-                db.update_script_line(
-                    ln["id"],
-                    audio_path=str(out_path),
-                    duration_ms=duration_ms,
-                    synth_status="done",
-                    qc_warning=warn,
-                )
+                _persist_group_audio(p_dir, [ln], wav_bytes, duration_ms, warn)
                 if warn:
                     warnings_cnt += 1
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
                 errors_cnt += 1
                 logger.warning("单句合成失败 line=%s voice=%s: %s", ln["id"], voice_id, exc)
@@ -265,12 +377,54 @@ async def synthesize_project_chapters(
                 )
             finally:
                 completed += 1
-                await _emit(
-                    progress_cb,
-                    completed,
-                    total,
-                    f"合成进度 {completed}/{total}（异常提示 {warnings_cnt}，失败 {errors_cnt}）",
+                if not (cancel_event and cancel_event.is_set()):
+                    await _emit_progress()
+
+    async def synth_same_speaker_group_locked(group: list[dict[str, Any]]) -> None:
+        nonlocal completed, warnings_cnt
+        if cancel_event and cancel_event.is_set():
+            return
+        first = group[0]
+        voice_id = first.get("voice_id") or "Charon"
+        combined_text = "\n".join((ln.get("tts_text") or "").strip() for ln in group if (ln.get("tts_text") or "").strip())
+        fallback_needed = False
+        async with sem:
+            if cancel_event and cancel_event.is_set():
+                return
+            try:
+                wav_bytes = await client.synthesize_line(
+                    text=combined_text,
+                    voice_id=voice_id,
+                    style=first.get("style", ""),
+                    voice_prompt=first.get("voice_prompt", ""),
                 )
+                duration_ms, warn = check_audio_qc(wav_bytes, combined_text)
+                if _should_retry_qc(client, warn):
+                    retry_bytes = await client.synthesize_line(
+                        text=combined_text,
+                        voice_id=voice_id,
+                        style=first.get("style", ""),
+                        voice_prompt=first.get("voice_prompt", ""),
+                    )
+                    r_dur, r_warn = check_audio_qc(retry_bytes, combined_text)
+                    if not r_warn or r_dur > duration_ms:
+                        wav_bytes, duration_ms, warn = retry_bytes, r_dur, r_warn
+
+                _persist_group_audio(p_dir, group, wav_bytes, duration_ms, warn)
+                if warn:
+                    warnings_cnt += len(group)
+                completed += len(group)
+                await _emit_progress()
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("同角色短句合并合成失败，自动回退逐句合成 (%d 句): %s", len(group), exc)
+                fallback_needed = True
+
+        if fallback_needed:
+            for ln in group:
+                await synth_single_locked(ln)
 
     async def worker_batch(batch: list[dict[str, Any]]) -> None:
         nonlocal completed, warnings_cnt, multi_speaker_supported
@@ -279,8 +433,11 @@ async def synthesize_project_chapters(
 
         distinct_voices = list(dict.fromkeys((ln.get("voice_id") or "Charon").strip() for ln in batch))
         if not (multi_speaker_supported and len(batch) >= 2 and 2 <= len(distinct_voices) <= max_speakers):
-            for ln in batch:
-                await synth_single_locked(ln)
+            if len(batch) >= 2 and len(distinct_voices) == 1:
+                await synth_same_speaker_group_locked(batch)
+            else:
+                for ln in batch:
+                    await synth_single_locked(ln)
             return
 
         voice_to_label = {vid: f"S{idx + 1}" for idx, vid in enumerate(distinct_voices)}
@@ -298,36 +455,14 @@ async def synthesize_project_chapters(
                     speaker_voices=speaker_voices,
                 )
                 duration_ms, warn = check_audio_qc(wav_bytes, combined_text)
-                first = batch[0]
-                out_path = p_dir / "audio" / first["chapter_id"] / f"{first['id']}.wav"
-                out_path.parent.mkdir(parents=True, exist_ok=True)
-                out_path.write_bytes(wav_bytes)
-
-                db.update_script_line(
-                    first["id"],
-                    audio_path=str(out_path),
-                    duration_ms=duration_ms,
-                    synth_status="done",
-                    qc_warning=warn,
-                )
-                for rest in batch[1:]:
-                    db.update_script_line(
-                        rest["id"],
-                        audio_path=str(out_path),
-                        duration_ms=0,
-                        synth_status="done",
-                        qc_warning=warn,
-                    )
+                _persist_group_audio(p_dir, batch, wav_bytes, duration_ms, warn)
                 if warn:
                     warnings_cnt += len(batch)
                 completed += len(batch)
-                await _emit(
-                    progress_cb,
-                    completed,
-                    total,
-                    f"合成进度 {completed}/{total}（异常提示 {warnings_cnt}，失败 {errors_cnt}）",
-                )
+                await _emit_progress()
                 return
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
                 msg_low = str(exc).lower()
                 logger.warning("多角色打包合成失败，自动回退逐句合成 (%d 句): %s", len(batch), exc)

@@ -98,6 +98,7 @@ class JobManager:
         task = self._tasks.get(job_id)
         if task and not task.done():
             db.update_job(job_id, message="正在取消任务...")
+            task.cancel()
         return db.get_job(job_id)
 
     async def subscribe(self, job_id: str):

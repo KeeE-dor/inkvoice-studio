@@ -567,3 +567,75 @@ async def test_drama3_timeout_cancels_remote_job(monkeypatch):
         await client.synthesize_line(text="测试超时取消。", voice_id="narrator_1")
 
     assert cancelled_urls == ["/api/jobs/job_slow/cancel"]
+
+
+def test_group_lines_for_same_speaker_respects_contiguity_and_limits():
+    from inkvoice.tts.synthesizer import group_lines_for_same_speaker
+
+    lines = [
+        {"id": "l1", "chapter_id": "ch1", "line_index": 1, "voice_id": "v1", "style": "calm", "tts_text": "第一句短句。"},
+        {"id": "l2", "chapter_id": "ch1", "line_index": 2, "voice_id": "v1", "style": "calm", "tts_text": "第二句短句。"},
+        # line_index 跳号（中间有已完成句被跳过），不能合并
+        {"id": "l4", "chapter_id": "ch1", "line_index": 4, "voice_id": "v1", "style": "calm", "tts_text": "第四句短句。"},
+        # 同编号连续但情绪不同，不能合并
+        {"id": "l5", "chapter_id": "ch1", "line_index": 5, "voice_id": "v1", "style": "angry", "tts_text": "第五句情绪变了。"},
+        # 不同音色，不能合并
+        {"id": "l6", "chapter_id": "ch1", "line_index": 6, "voice_id": "v2", "style": "angry", "tts_text": "第六句换人。"},
+    ]
+    groups = group_lines_for_same_speaker(lines, max_chars=160, max_lines=4)
+    assert [[x["id"] for x in g] for g in groups] == [
+        ["l1", "l2"],
+        ["l4"],
+        ["l5"],
+        ["l6"],
+    ]
+
+
+@pytest.mark.asyncio
+async def test_drama3_skips_redundant_silence_retry(monkeypatch):
+    from inkvoice.tts.drama3_tts import Drama3TTSClient
+    from inkvoice.tts.synthesizer import _should_retry_qc
+
+    client = Drama3TTSClient(base_url="http://127.0.0.1:8879", timeout=120.0)
+    assert client.handles_silence_retry is True
+    assert _should_retry_qc(client, "音频几乎静音（RMS 过低）") is False
+    assert _should_retry_qc(client, "语速异常过快或疑似漏读（30ms/字）") is True
+
+    seen_timeouts: list[float | None] = []
+
+    async def fake_poll(self, http_client, job_id, *, timeout=None):
+        seen_timeouts.append(timeout)
+        return _make_wav_bytes(300)
+
+    class StubClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def get(self, url: str):
+            req = httpx.Request("GET", f"http://127.0.0.1:8879{url}")
+            if url == "/api/instance":
+                return httpx.Response(200, request=req, json={"app": "drama3-studio"})
+            if url == "/api/model":
+                return httpx.Response(200, request=req, json={"selected_ready": True, "selected_directory": "checkpoints/drama-3"})
+            if url == "/api/voices":
+                return httpx.Response(200, request=req, json={"voices": [{"id": "narrator_1"}]})
+            return httpx.Response(404, request=req)
+
+        async def post(self, url: str, json: dict | None = None, files=None, data=None):
+            req = httpx.Request("POST", f"http://127.0.0.1:8879{url}")
+            if url == "/api/jobs":
+                return httpx.Response(202, request=req, json={"id": "job_scene"})
+            return httpx.Response(404, request=req)
+
+    monkeypatch.setattr("inkvoice.tts.drama3_tts.httpx.AsyncClient", lambda *a, **kw: StubClient())
+    monkeypatch.setattr(Drama3TTSClient, "_poll_job_wav", fake_poll)
+
+    await client.synthesize_multi_speaker(
+        turns=[("S1", "你好。"), ("S2", "你好呀。")],
+        speaker_voices={"S1": "narrator_1", "S2": "narrator_1"},
+    )
+    assert len(seen_timeouts) == 1
+    assert seen_timeouts[0] is not None and seen_timeouts[0] >= 600.0

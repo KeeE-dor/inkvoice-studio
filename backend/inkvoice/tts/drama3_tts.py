@@ -37,6 +37,7 @@ class Drama3TTSClient:
     """对接 nkxx188/Drama3-Studio 本地服务（默认 http://127.0.0.1:8879）。"""
 
     supports_voice_design = True
+    handles_silence_retry = True
     max_multi_speaker_voices = 3
 
     def __init__(
@@ -184,13 +185,19 @@ class Drama3TTSClient:
 
     async def _cancel_job_best_effort(self, client: httpx.AsyncClient, job_id: str) -> None:
         try:
-            await client.post(f"/api/jobs/{job_id}/cancel")
+            await asyncio.wait_for(client.post(f"/api/jobs/{job_id}/cancel"), timeout=5.0)
             logger.info("已通知 Drama3 取消超时/中断任务 job=%s", job_id)
         except Exception:
             pass
 
-    async def _poll_job_wav(self, client: httpx.AsyncClient, job_id: str) -> bytes:
-        deadline = time.monotonic() + self.timeout
+    async def _poll_job_wav(
+        self,
+        client: httpx.AsyncClient,
+        job_id: str,
+        *,
+        timeout: float | None = None,
+    ) -> bytes:
+        deadline = time.monotonic() + (timeout if timeout is not None else self.timeout)
         try:
             while time.monotonic() < deadline:
                 await asyncio.sleep(0.5)
@@ -255,7 +262,7 @@ class Drama3TTSClient:
                 raise RuntimeError(f"Drama 3 场景任务提交失败 HTTP {sub.status_code}: {sub.text[:250]}")
             job_id = sub.json()["id"]
             logger.info("Drama3 场景打包任务已提交 job=%s speakers=%d lines=%d", job_id, len(characters), len(lines))
-            return await self._poll_job_wav(client, job_id)
+            return await self._poll_job_wav(client, job_id, timeout=max(self.timeout, 600.0))
 
     async def design_voice(
         self,

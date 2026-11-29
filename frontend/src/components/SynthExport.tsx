@@ -116,12 +116,35 @@ export const SynthExport: React.FC<Props> = ({
       alert('请至少选择一种导出格式');
       return;
     }
+
+    const confirmTargetChapters = (targetChapters: Chapter[]): boolean => {
+      const missingLines = targetChapters.reduce(
+        (acc, c) => acc + Math.max(0, c.line_count - c.done_line_count),
+        0
+      );
+      const unscriptedChapters = targetChapters.filter((c) => c.line_count === 0).length;
+      const warnLines = targetChapters.reduce((acc, c) => acc + c.warning_count, 0);
+      if (missingLines === 0 && unscriptedChapters === 0 && warnLines === 0) {
+        return true;
+      }
+      const details: string[] = [];
+      if (unscriptedChapters > 0) details.push(`${unscriptedChapters} 章尚未编排台词`);
+      if (missingLines > 0) details.push(`${missingLines} 句尚未完成配音合成（导出时将跳过未合成句）`);
+      if (warnLines > 0) details.push(`${warnLines} 句存在声学质检告警`);
+      return window.confirm(`当前导出范围存在未完整音频：\n• ${details.join('\n• ')}\n\n是否仍要继续导出？`);
+    };
+
     if (exportMode === 'bundles') {
       const validBundles = bundles
         .map((b) => ({ name: b.name.trim(), chapter_ids: b.chapter_ids }))
         .filter((b) => b.name && b.chapter_ids.length > 0);
       if (validBundles.length === 0) {
         alert('请至少创建一个包含章节的导出分组');
+        return;
+      }
+      const bundleChapterIds = new Set(validBundles.flatMap((b) => b.chapter_ids));
+      const targetChapters = chapters.filter((c) => bundleChapterIds.has(c.id));
+      if (!confirmTargetChapters(targetChapters)) {
         return;
       }
       try {
@@ -138,6 +161,13 @@ export const SynthExport: React.FC<Props> = ({
       } catch (e: unknown) {
         alert((e as Error).message);
       }
+      return;
+    }
+    const targetChapters =
+      selectedChapterIds.length > 0
+        ? chapters.filter((c) => selectedChapterIds.includes(c.id))
+        : chapters;
+    if (!confirmTargetChapters(targetChapters)) {
       return;
     }
     try {
