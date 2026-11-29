@@ -167,7 +167,7 @@ export function App() {
   const handleOneClickGenerate = async () => {
     if (!currentProject) return;
     if (!keysReady) {
-      alert('请先在右上角「接口配置」中配置好 LLM 与 TTS 接口参数。');
+      alert('请先在右上角「设置」中配置好 LLM 与 TTS 接口参数。');
       setSettingsOpen(true);
       return;
     }
@@ -257,7 +257,7 @@ export function App() {
                 title={keysReady ? 'API 已配置' : '请完善 LLM 与 TTS 配置'}
               />
               <Settings className="h-4 w-4" />
-              接口配置
+              设置
             </button>
           </div>
         </div>

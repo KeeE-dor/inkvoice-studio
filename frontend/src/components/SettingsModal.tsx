@@ -168,7 +168,7 @@ export const SettingsModal: React.FC<Props> = ({ open, settings, onClose, onSave
       <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
         <div className="flex items-center justify-between border-b border-stone-200 px-6 py-4">
           <div>
-            <h2 className="text-lg font-semibold text-stone-900">接口与模型配置</h2>
+            <h2 className="text-lg font-semibold text-stone-900">设置</h2>
             <p className="text-xs text-stone-500">配置用于剧情导演的大模型，以及 Drama 3 Studio / 本地或云端 TTS 配音引擎</p>
           </div>
           <button onClick={onClose} className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-100 hover:text-stone-700">
