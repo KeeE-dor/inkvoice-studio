@@ -120,12 +120,21 @@ async def one_click_generate(project_id: str, body: OneClickRequest | None = Non
     req = body or OneClickRequest()
 
     async def _run_pipeline(cb, cancel):
-        await cb(0, 4, "[1/4] 正在进行全书剧情分析与角色提取...")
+        def _stage_cb(start: int, span: int, prefix: str):
+            async def _inner(p: int, t: int, m: str) -> None:
+                ratio = min(1.0, max(0.0, (p / t) if t > 0 else 0.0))
+                pct = start + int(round(span * ratio))
+                sub = f" ({p}/{t})" if t > 0 and f"{p}/{t}" not in m else ""
+                await cb(pct, 1000, f"{prefix} {m}{sub}")
+
+            return _inner
+
+        await cb(0, 1000, "[1/4 分析选角] 正在进行剧情分析与角色提取...")
         await analyze_project(
             project_id,
             chapter_ids=req.chapter_ids,
             force=False,
-            progress_cb=lambda p, t, m: cb(0, 4, f"[1/4 分析选角] {m}"),
+            progress_cb=_stage_cb(0, 150, "[1/4 分析选角]"),
             cancel_event=cancel,
         )
         if cancel.is_set():
@@ -133,7 +142,7 @@ async def one_click_generate(project_id: str, body: OneClickRequest | None = Non
 
         cfg = db.get_all_settings()
         if (cfg.get("tts_openai_voices") or "").strip() or cfg.get("tts_provider") in ("openai_compatible", "drama3"):
-            await cb(1, 4, "[2/4] 正在为角色智能分配音色...")
+            await cb(150, 1000, "[1/4 分析选角] 正在为角色智能分配音色...")
             try:
                 await auto_assign_voices(project_id)
             except Exception:
@@ -141,38 +150,38 @@ async def one_click_generate(project_id: str, body: OneClickRequest | None = Non
         if cancel.is_set():
             return {"cancelled": True}
 
-        await cb(2, 4, "[2/4] 正在进行 AI 剧本导演编排...")
+        await cb(180, 1000, "[2/4 剧本编排] 正在进行 AI 剧本导演编排...")
         await direct_chapters(
             project_id,
             chapter_ids=req.chapter_ids,
             force=False,
             enable_review=req.enable_review,
-            progress_cb=lambda p, t, m: cb(1, 4, f"[2/4 剧本编排] {m}"),
+            progress_cb=_stage_cb(180, 170, "[2/4 剧本编排]"),
             cancel_event=cancel,
         )
         if cancel.is_set():
             return {"cancelled": True}
 
-        await cb(3, 4, "[3/4] 正在批量合成角色语音...")
+        await cb(350, 1000, "[3/4 语音合成] 正在批量合成角色语音...")
         await synthesize_project_chapters(
             project_id,
             chapter_ids=req.chapter_ids,
             only_pending_or_warnings=True,
-            progress_cb=lambda p, t, m: cb(2, 4, f"[3/4 语音合成] {m}"),
+            progress_cb=_stage_cb(350, 570, "[3/4 语音合成]"),
             cancel_event=cancel,
         )
         if cancel.is_set():
             return {"cancelled": True}
 
-        await cb(3, 4, "[4/4] 正在拼接母带并导出有声书成品...")
+        await cb(920, 1000, "[4/4 成品导出] 正在拼接母带并导出有声书成品...")
         exp = await export_project(
             project_id,
             chapter_ids=req.chapter_ids,
             formats=req.formats,
             loudnorm=True,
-            progress_cb=lambda p, t, m: cb(3, 4, f"[4/4 成品导出] {m}"),
+            progress_cb=_stage_cb(920, 80, "[4/4 成品导出]"),
         )
-        await cb(4, 4, "一键生成全书完成！")
+        await cb(1000, 1000, "一键生成完成！")
         return exp
 
     job = job_manager.start_job(

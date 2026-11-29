@@ -1,5 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { BookOpen, Clapperboard, Headphones, Loader2, Rocket, Settings, Sparkles, XCircle } from 'lucide-react';
+import {
+  BookOpen,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clapperboard,
+  Headphones,
+  Loader2,
+  Rocket,
+  Settings,
+  Sparkles,
+  XCircle,
+} from 'lucide-react';
 import { api } from './api';
 import { AudioPlayerBar } from './components/AudioPlayerBar';
 import { CastStudio } from './components/CastStudio';
@@ -69,7 +81,10 @@ export function App() {
   const [characters, setCharacters] = useState<Character[]>([]);
 
   const [activeJob, setActiveJob] = useState<JobStatus | null>(null);
+  const [jobLogs, setJobLogs] = useState<{ time: string; message: string }[]>([]);
+  const [jobLogOpen, setJobLogOpen] = useState(false);
   const unsubRef = useRef<(() => void) | null>(null);
+  const lastLiveRefreshRef = useRef<number>(0);
 
   const [playlist, setPlaylist] = useState<PlayTrack[]>([]);
   const [playIndex, setPlayIndex] = useState(0);
@@ -130,14 +145,44 @@ export function App() {
     loadCurrentProject(currentProjectId);
   }, [currentProjectId, loadCurrentProject]);
 
+  const appendJobLog = (msg: string) => {
+    const clean = (msg || '').trim();
+    if (!clean) return;
+    const now = new Date();
+    const ts = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(
+      now.getSeconds()
+    ).padStart(2, '0')}`;
+    setJobLogs((prev) => {
+      if (prev.length > 0 && prev[prev.length - 1].message === clean) return prev;
+      const next = [...prev, { time: ts, message: clean }];
+      return next.length > 30 ? next.slice(-30) : next;
+    });
+  };
+
   const handleTrackJob = (job: JobStatus, onDone?: () => void) => {
     unsubRef.current?.();
     setActiveJob(job);
+    setJobLogs([]);
+    appendJobLog(job.message);
+    if (job.job_type === 'one_click') {
+      setJobLogOpen(true);
+    }
+    lastLiveRefreshRef.current = Date.now();
+    const targetPid = job.project_id || currentProjectId;
     unsubRef.current = api.subscribeJob(
       job.id,
-      (j) => setActiveJob(j),
+      (j) => {
+        setActiveJob(j);
+        appendJobLog(j.message);
+        const now = Date.now();
+        if (j.status === 'running' && targetPid && now - lastLiveRefreshRef.current >= 3000) {
+          lastLiveRefreshRef.current = now;
+          loadCurrentProject(targetPid);
+        }
+      },
       (finalJob) => {
         setActiveJob(finalJob);
+        appendJobLog(finalJob.message);
         onDone?.();
         if (finalJob.status === 'failed' && finalJob.error) {
           alert(`任务执行出错：${finalJob.error}`);
@@ -264,55 +309,134 @@ export function App() {
         </div>
 
         {/* 后台任务实时进度条 */}
-        {activeJob && (
-          <div className="border-t border-stone-100 bg-amber-50/80 px-6 py-2">
-            <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 text-xs">
-              <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                {activeJob.status === 'running' && <Loader2 className="h-4 w-4 shrink-0 animate-spin text-amber-600" />}
-                <span className="truncate font-medium text-stone-800">{activeJob.message}</span>
-                {activeJob.total > 0 && (
-                  <span className="shrink-0 font-mono text-stone-500">
-                    ({activeJob.progress}/{activeJob.total})
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-3">
-                {activeJob.total > 0 && (
-                  <div className="h-1.5 w-36 overflow-hidden rounded-full bg-stone-200">
-                    <div
-                      className={`h-full transition-all ${
-                        activeJob.status === 'failed'
-                          ? 'bg-rose-500'
-                          : activeJob.status === 'completed'
-                          ? 'bg-emerald-500'
-                          : 'bg-amber-600'
-                      }`}
-                      style={{
-                        width: `${Math.min(100, Math.round((activeJob.progress / activeJob.total) * 100))}%`,
-                      }}
-                    />
+        {activeJob && (() => {
+          const isOneClick = activeJob.job_type === 'one_click';
+          const pctNum =
+            activeJob.total > 0 ? Math.min(100, (activeJob.progress / activeJob.total) * 100) : 0;
+          const pctText = isOneClick ? `${pctNum.toFixed(1)}%` : `${Math.round(pctNum)}%`;
+          const oneClickStages = [
+            { idx: 0, label: '1. 分析选角', end: 180 },
+            { idx: 1, label: '2. 剧本编排', end: 350 },
+            { idx: 2, label: '3. 语音合成', end: 920 },
+            { idx: 3, label: '4. 导出成品', end: 1000 },
+          ];
+          const activeStageIdx =
+            activeJob.status === 'completed'
+              ? 4
+              : activeJob.progress < 180
+              ? 0
+              : activeJob.progress < 350
+              ? 1
+              : activeJob.progress < 920
+              ? 2
+              : 3;
+
+          return (
+            <div className="border-t border-stone-100 bg-amber-50/90 px-6 py-2.5">
+              <div className="mx-auto max-w-7xl space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                    {activeJob.status === 'running' ? (
+                      <Loader2 className="h-4 w-4 shrink-0 animate-spin text-amber-600" />
+                    ) : activeJob.status === 'completed' ? (
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                    ) : null}
+                    <span className="truncate font-medium text-stone-800" title={activeJob.message}>
+                      {activeJob.message}
+                    </span>
+                    {activeJob.total > 0 && (
+                      <span className="shrink-0 font-mono text-stone-600">
+                        {isOneClick ? pctText : `(${activeJob.progress}/${activeJob.total})`}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    {activeJob.total > 0 && (
+                      <div className="h-2 w-40 overflow-hidden rounded-full bg-stone-200">
+                        <div
+                          className={`h-full transition-all duration-300 ${
+                            activeJob.status === 'failed'
+                              ? 'bg-rose-500'
+                              : activeJob.status === 'completed'
+                              ? 'bg-emerald-500'
+                              : 'bg-amber-600'
+                          }`}
+                          style={{ width: `${Math.min(100, Math.round(pctNum))}%` }}
+                        />
+                      </div>
+                    )}
+                    {jobLogs.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setJobLogOpen((v) => !v)}
+                        className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-stone-600 hover:bg-amber-100/80"
+                      >
+                        实时动态 ({jobLogs.length})
+                        {jobLogOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                      </button>
+                    )}
+                    {activeJob.status === 'running' ? (
+                      <button
+                        onClick={() => api.cancelJob(activeJob.id)}
+                        className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-rose-600 hover:bg-rose-100"
+                      >
+                        <XCircle className="h-3.5 w-3.5" />
+                        取消
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => {
+                          setActiveJob(null);
+                          setJobLogs([]);
+                          setJobLogOpen(false);
+                        }}
+                        className="text-stone-400 hover:text-stone-700"
+                      >
+                        收起
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {isOneClick && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {oneClickStages.map((st) => {
+                      const done = activeStageIdx > st.idx;
+                      const current = activeStageIdx === st.idx && activeJob.status === 'running';
+                      return (
+                        <span
+                          key={st.idx}
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                            done
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : current
+                              ? 'bg-amber-600 text-white shadow-2xs'
+                              : 'bg-stone-200/70 text-stone-500'
+                          }`}
+                        >
+                          {done && <CheckCircle2 className="h-3 w-3" />}
+                          {current && <Loader2 className="h-3 w-3 animate-spin" />}
+                          {st.label}
+                        </span>
+                      );
+                    })}
                   </div>
                 )}
-                {activeJob.status === 'running' ? (
-                  <button
-                    onClick={() => api.cancelJob(activeJob.id)}
-                    className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-rose-600 hover:bg-rose-100"
-                  >
-                    <XCircle className="h-3.5 w-3.5" />
-                    取消
-                  </button>
-                ) : (
-                  <button
-                    onClick={() => setActiveJob(null)}
-                    className="text-stone-400 hover:text-stone-700"
-                  >
-                    收起
-                  </button>
+
+                {jobLogOpen && jobLogs.length > 0 && (
+                  <div className="max-h-28 overflow-y-auto rounded-lg border border-amber-200/70 bg-white/80 px-3 py-2 font-mono text-[11px] text-stone-600">
+                    {[...jobLogs].reverse().map((item, idx) => (
+                      <div key={`${item.time}-${idx}`} className="truncate py-0.5">
+                        <span className="mr-2 text-stone-400">[{item.time}]</span>
+                        <span>{item.message}</span>
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
       </header>
 
       {/* 主工作区 */}
