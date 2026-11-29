@@ -304,6 +304,20 @@ def test_auto_assign_voices_endpoint(tmp_path: Path):
         assert "男" in by_id2[c_soldier1["id"]]
         assert "男" in by_id2[c_soldier2["id"]]
 
+        # only_unassigned=true 应保留已有有效音色和定制音色，只给新增角色分配
+        db.update_character(c_narr["id"], voice_id="custom_design_01", voice_source="voice_design")
+        c_new = client.post(
+            f"/api/projects/{pid}/characters",
+            json={"canonical_name": "新配角", "role_tier": "supporting", "gender": "female", "age_group": "teen"},
+        ).json()["character"]
+        r3 = client.post(f"/api/projects/{pid}/auto-assign-voices?only_unassigned=true")
+        assert r3.status_code == 200
+        assert r3.json()["updated"] == 1
+        assert r3.json()["skipped"] >= 4
+        by_id3 = {c["id"]: c["voice_id"] for c in r3.json()["characters"]}
+        assert by_id3[c_narr["id"]] == "custom_design_01"
+        assert by_id3[c_new["id"]] == "真人_女_少年_02"
+
 
 def test_one_click_generate_end_to_end(tmp_path: Path, monkeypatch):
     import time

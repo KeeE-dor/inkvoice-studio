@@ -268,7 +268,7 @@ def _heuristic_match_voice(
 
 
 @router.post("/projects/{project_id}/auto-assign-voices")
-async def auto_assign_voices(project_id: str) -> dict:
+async def auto_assign_voices(project_id: str, only_unassigned: bool = False) -> dict:
     """结合角色性别/年龄/性格与可用音色池，由 AI 一次性智能分配最贴合的音色。"""
     import csv
     import json
@@ -358,8 +358,26 @@ async def auto_assign_voices(project_id: str) -> dict:
             pass
 
     chars_by_id = {c["id"]: c for c in chars}
-    assignments: dict[str, str] = {}
     pool_set = set(pool)
+    already_used: set[str] = set()
+    if only_unassigned:
+        target_chars: list[dict] = []
+        for c in chars:
+            cur_vid = (c.get("voice_id") or "").strip()
+            is_custom = c.get("voice_source") == "voice_design" and bool(cur_vid)
+            is_valid_pool = cur_vid in pool_set and _is_gender_compatible(
+                c.get("gender", "neutral"), cur_vid, hints.get(cur_vid, "")
+            )
+            if is_custom or is_valid_pool:
+                already_used.add(cur_vid)
+            else:
+                target_chars.append(c)
+        if not target_chars:
+            return {"ok": True, "updated": 0, "skipped": len(chars), "characters": chars}
+    else:
+        target_chars = chars
+
+    assignments: dict[str, str] = {}
     if cfg.get("llm_api_key"):
         try:
             llm = OpenAICompatibleClient(
@@ -379,7 +397,7 @@ async def auto_assign_voices(project_id: str) -> dict:
                     "personality": c.get("personality", ""),
                     "voice_desc": c.get("voice_description_zh", ""),
                 }
-                for c in chars
+                for c in target_chars
             ]
             voice_lines = [
                 f"{vid}" + (f" ({hints[vid]})" if vid in hints else "")
@@ -412,11 +430,16 @@ async def auto_assign_voices(project_id: str) -> dict:
         except Exception:
             pass
 
-    used: set[str] = set(assignments.values())
+    used: set[str] = already_used | set(assignments.values())
     updated = 0
-    for c in chars:
+    for c in target_chars:
         vid = assignments.get(c["id"]) or _heuristic_match_voice(c, pool, used, hints)
         db.update_character(c["id"], voice_id=vid, voice_source="prebuilt")
         updated += 1
 
-    return {"ok": True, "updated": updated, "characters": db.list_characters(project_id)}
+    return {
+        "ok": True,
+        "updated": updated,
+        "skipped": len(chars) - len(target_chars),
+        "characters": db.list_characters(project_id),
+    }

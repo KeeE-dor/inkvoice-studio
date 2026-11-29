@@ -142,9 +142,9 @@ async def one_click_generate(project_id: str, body: OneClickRequest | None = Non
 
         cfg = db.get_all_settings()
         if (cfg.get("tts_openai_voices") or "").strip() or cfg.get("tts_provider") in ("openai_compatible", "drama3"):
-            await cb(150, 1000, "[1/4 分析选角] 正在为角色智能分配音色...")
+            await cb(150, 1000, "[1/4 分析选角] 正在为未分配角色智能匹配音色...")
             try:
-                await auto_assign_voices(project_id)
+                await auto_assign_voices(project_id, only_unassigned=True)
             except Exception:
                 pass
         if cancel.is_set():
