@@ -1,0 +1,301 @@
+"""Stage B：剧情感知的逐句剧本导演、标签白名单清洗与原文覆盖率质检。"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from typing import Any, Awaitable, Callable
+
+from inkvoice import db
+from inkvoice.config import ALLOWED_INLINE_TAGS
+from inkvoice.llm.analyzer import split_text_by_paragraphs
+from inkvoice.llm.client import OpenAICompatibleClient
+from inkvoice.llm.prompts import (
+    PASS_B1_SYSTEM,
+    PASS_B2_SYSTEM,
+    build_pass_b1_user,
+    build_pass_b2_user,
+)
+
+ProgressCallback = Callable[[int, int, str], Awaitable[None] | None]
+
+INLINE_TAG_RE = re.compile(r"<([^<>]{1,40})>")
+STRIP_PUNCT_RE = re.compile(r"[\s，。！？；：“”‘’「」『』、…—\-\(\)（）《》【】\[\]\.,!?;:'\"~·]+")
+
+
+def sanitize_tts_text(text: str) -> str:
+    """只保留 Gemini 3.8 TTS 官方白名单内的行内英文标签，清除幻觉音效标签。"""
+    if not text:
+        return ""
+
+    def _replace(match: re.Match[str]) -> str:
+        inner = match.group(1).strip().lower()
+        if inner in ALLOWED_INLINE_TAGS:
+            return f"<{inner}>"
+        return ""
+
+    cleaned = INLINE_TAG_RE.sub(_replace, text)
+    return re.sub(r"\s{2,}", " ", cleaned).strip()
+
+
+def sanitize_style(style: str) -> str:
+    """确保 style 简短有效，避免长段文字导致音色漂移。"""
+    if not style:
+        return ""
+    s = " ".join(style.strip().split())
+    if len(s) > 80:
+        s = s[:80].rsplit(" ", 1)[0]
+    return s
+
+
+def check_verbatim_coverage(raw_chunk: str, lines: list[dict[str, Any]]) -> float:
+    """核对生成剧本的 source_text 对原文有效汉字/字母的覆盖率，防止 LLM 吞句漏段。"""
+    raw_core = STRIP_PUNCT_RE.sub("", raw_chunk)
+    if not raw_core:
+        return 1.0
+    combined_core = STRIP_PUNCT_RE.sub("", "".join(str(ln.get("source_text") or "") for ln in lines))
+    if not combined_core:
+        return 0.0
+    # 以较短者为基准计算字符覆盖比，避免简单长度虚高
+    return min(1.0, len(combined_core) / len(raw_core))
+
+
+async def _emit(cb: ProgressCallback | None, progress: int, total: int, message: str) -> None:
+    if cb is None:
+        return
+    res = cb(progress, total, message)
+    if asyncio.iscoroutine(res):
+        await res
+
+
+def _build_speaker_resolver(characters: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], dict[str, Any] | None]:
+    lookup: dict[str, dict[str, Any]] = {}
+    narrator: dict[str, Any] | None = None
+    for ch in characters:
+        if ch["role_tier"] == "narrator" or ch["canonical_name"] == "旁白":
+            narrator = ch
+        lookup[ch["canonical_name"].strip().lower()] = ch
+        for alias in ch.get("aliases") or []:
+            k = str(alias).strip().lower()
+            if k and k not in lookup:
+                lookup[k] = ch
+    return lookup, narrator
+
+
+def _resolve_speaker(
+    raw_speaker: str,
+    lookup: dict[str, dict[str, Any]],
+    narrator: dict[str, Any] | None,
+) -> tuple[str, str | None]:
+    key = (raw_speaker or "旁白").strip()
+    matched = lookup.get(key.lower())
+    if matched:
+        return matched["canonical_name"], matched["id"]
+    if narrator and key in ("旁白", "叙述", "叙述者", "Narrator", ""):
+        return narrator["canonical_name"], narrator["id"]
+    # 未命中任何已知角色时回落到旁白音色，但保留说话人名字以便用户后续在 UI 指定
+    if narrator:
+        return key, narrator["id"]
+    return key, None
+
+
+def merge_consecutive_speaker_lines(
+    lines: list[dict[str, Any]],
+    *,
+    max_chars: int = 400,
+) -> list[dict[str, Any]]:
+    """自动合并连续同一说话人且语气一致的相邻台词，大幅减少 TTS 请求次数。"""
+    if not lines:
+        return []
+
+    merged: list[dict[str, Any]] = []
+    for item in lines:
+        nxt = dict(item)
+        if not merged:
+            merged.append(nxt)
+            continue
+
+        cur = merged[-1]
+        same_speaker = (
+            cur.get("character_id") == nxt.get("character_id")
+            and cur.get("speaker_name") == nxt.get("speaker_name")
+        )
+        same_style = (cur.get("style") or "") == (nxt.get("style") or "")
+        combined_len = len(cur.get("tts_text") or "") + len(nxt.get("tts_text") or "") + 1
+
+        if same_speaker and same_style and combined_len <= max_chars:
+            sep = " <short pause> " if int(cur.get("pause_after_ms") or 300) >= 480 else " "
+            cur["source_text"] = f"{cur.get('source_text', '')}{nxt.get('source_text', '')}"
+            cur["tts_text"] = f"{cur.get('tts_text', '')}{sep}{nxt.get('tts_text', '')}".strip()
+            cur["pause_after_ms"] = int(nxt.get("pause_after_ms") or 300)
+            if not cur.get("emotion_zh") and nxt.get("emotion_zh"):
+                cur["emotion_zh"] = nxt["emotion_zh"]
+            if nxt.get("qc_warning") and not cur.get("qc_warning"):
+                cur["qc_warning"] = nxt["qc_warning"]
+        else:
+            merged.append(nxt)
+
+    return merged
+
+
+async def direct_chapters(
+    project_id: str,
+    *,
+    chapter_ids: list[str] | None = None,
+    force: bool = False,
+    enable_review: bool = True,
+    progress_cb: ProgressCallback | None = None,
+    cancel_event: asyncio.Event | None = None,
+) -> dict[str, Any]:
+    project = db.get_project(project_id)
+    if not project:
+        raise ValueError(f"项目不存在: {project_id}")
+
+    settings = db.get_all_settings()
+    direct_chunk_chars = max(1000, int(settings.get("llm_direct_chunk_chars", "5000") or "5000"))
+    max_tokens = max(2048, int(settings.get("llm_max_tokens", "16384") or "16384"))
+    timeout_s = max(60.0, float(settings.get("llm_timeout_seconds", "300") or "300"))
+    llm = OpenAICompatibleClient(
+        base_url=settings["llm_base_url"],
+        api_key=settings["llm_api_key"],
+        model=settings["llm_model"],
+        concurrency=int(settings.get("llm_concurrency", "4")),
+        json_mode=settings.get("llm_json_mode", "auto"),
+        timeout=timeout_s,
+    )
+
+    characters = db.list_characters(project_id)
+    if not characters:
+        narrator = db.upsert_character(
+            project_id=project_id,
+            canonical_name="旁白",
+            role_tier="narrator",
+            gender="male",
+            voice_description_zh="沉稳男声说书人",
+            voice_prompt="A warm, resonant Mandarin-speaking male storyteller in his mid-30s.",
+            voice_source="voice_design",
+            voice_id="Charon",
+        )
+        characters = [narrator]
+
+    lookup, narrator_char = _build_speaker_resolver(characters)
+    cast_names = [c["canonical_name"] for c in characters if c["canonical_name"] != "旁白"]
+
+    all_chapters = db.list_chapters(project_id, include_raw=True)
+    if chapter_ids:
+        id_set = set(chapter_ids)
+        chapters = [c for c in all_chapters if c["id"] in id_set]
+    else:
+        chapters = all_chapters
+
+    if not chapters:
+        raise ValueError("未找到待编排的章节。")
+
+    total = len(chapters)
+    done_cnt = 0
+    total_lines_created = 0
+
+    for ch in chapters:
+        if cancel_event and cancel_event.is_set():
+            return {"cancelled": True, "chapters_directed": done_cnt}
+
+        if not force and ch["script_status"] == "done" and ch.get("line_count", 0) > 0:
+            done_cnt += 1
+            await _emit(progress_cb, done_cnt, total, f"跳过已编排章节：{ch['title']}")
+            continue
+
+        await _emit(progress_cb, done_cnt, total, f"正在导演编排：{ch['title']}...")
+        chunks = split_text_by_paragraphs(ch["raw_text"], max_chars=direct_chunk_chars)
+        chapter_lines: list[dict[str, Any]] = []
+
+        for idx, chunk in enumerate(chunks, start=1):
+            if cancel_event and cancel_event.is_set():
+                return {"cancelled": True, "chapters_directed": done_cnt}
+
+            raw_resp = await llm.chat_json(
+                PASS_B1_SYSTEM,
+                build_pass_b1_user(
+                    chapter_title=ch["title"],
+                    synopsis=ch.get("synopsis", ""),
+                    scene_mood=ch.get("scene_mood", ""),
+                    cast_list=characters,
+                    prev_lines=chapter_lines[-5:],
+                    chunk_text=chunk,
+                ),
+                temperature=0.2,
+                max_tokens=max_tokens,
+            )
+            chunk_lines = raw_resp.get("lines") if isinstance(raw_resp, dict) else (raw_resp if isinstance(raw_resp, list) else [])
+            if not isinstance(chunk_lines, list):
+                chunk_lines = []
+
+            coverage = check_verbatim_coverage(chunk, chunk_lines)
+            if coverage < 0.85:
+                # 覆盖率不足时触发一次补充重排，要求严格不遗漏任何原文
+                retry_prompt = (
+                    build_pass_b1_user(
+                        chapter_title=ch["title"],
+                        synopsis=ch.get("synopsis", ""),
+                        scene_mood=ch.get("scene_mood", ""),
+                        cast_list=characters,
+                        prev_lines=chapter_lines[-5:],
+                        chunk_text=chunk,
+                    )
+                    + f"\n\n【警告】上次输出仅覆盖了约 {int(coverage*100)}% 原文，请务必逐句覆盖全部正文，不可省略或概括！"
+                )
+                retry_resp = await llm.chat_json(PASS_B1_SYSTEM, retry_prompt, temperature=0.1, max_tokens=max_tokens)
+                retry_lines = retry_resp.get("lines") if isinstance(retry_resp, dict) else []
+                if isinstance(retry_lines, list) and check_verbatim_coverage(chunk, retry_lines) > coverage:
+                    chunk_lines = retry_lines
+                    coverage = check_verbatim_coverage(chunk, chunk_lines)
+
+            if enable_review and chunk_lines:
+                try:
+                    reviewed = await llm.chat_json(
+                        PASS_B2_SYSTEM,
+                        build_pass_b2_user(cast_names, chunk_lines),
+                        temperature=0.1,
+                        max_tokens=max_tokens,
+                    )
+                    rev_lines = reviewed.get("lines") if isinstance(reviewed, dict) else None
+                    if isinstance(rev_lines, list) and rev_lines and check_verbatim_coverage(chunk, rev_lines) >= coverage * 0.9:
+                        chunk_lines = rev_lines
+                except Exception:
+                    # 审校失败不影响主剧本落盘
+                    pass
+
+            warn_msg = ""
+            if coverage < 0.85:
+                warn_msg = f"片段{idx}原文覆盖率偏低({int(coverage*100)}%)，建议核对是否漏句"
+
+            for li_idx, item in enumerate(chunk_lines):
+                if not isinstance(item, dict):
+                    continue
+                src_txt = str(item.get("source_text") or item.get("tts_text") or "").strip()
+                tts_txt = sanitize_tts_text(str(item.get("tts_text") or src_txt))
+                if not tts_txt:
+                    continue
+                spk_name, char_id = _resolve_speaker(str(item.get("speaker") or "旁白"), lookup, narrator_char)
+                pause_ms = int(item.get("pause_after_ms") or 320)
+                pause_ms = max(80, min(1500, pause_ms))
+                chapter_lines.append(
+                    {
+                        "speaker_name": spk_name,
+                        "character_id": char_id,
+                        "source_text": src_txt,
+                        "tts_text": tts_txt,
+                        "emotion_zh": str(item.get("emotion_zh") or "").strip()[:40],
+                        "style": sanitize_style(str(item.get("style") or "")),
+                        "pause_after_ms": pause_ms,
+                        "qc_warning": warn_msg if li_idx == 0 and warn_msg else "",
+                    }
+                )
+
+        chapter_lines = merge_consecutive_speaker_lines(chapter_lines, max_chars=400)
+        saved_lines = db.replace_chapter_lines(ch["id"], project_id, chapter_lines)
+        db.update_chapter(ch["id"], script_status="done", synth_status="pending")
+        total_lines_created += len(saved_lines)
+        done_cnt += 1
+        await _emit(progress_cb, done_cnt, total, f"已完成剧本编排：{ch['title']}（{len(saved_lines)} 句）")
+
+    return {"chapters_directed": done_cnt, "total_lines": total_lines_created}

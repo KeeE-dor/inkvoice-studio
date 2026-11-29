@@ -1,0 +1,342 @@
+"""语音合成调度器、并发控制与声学质量检测（Acoustic QC）。"""
+
+from __future__ import annotations
+
+import array
+import asyncio
+import io
+import logging
+import math
+import re
+import wave
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+from inkvoice import db
+from inkvoice.tts.factory import build_tts_client_from_settings
+
+logger = logging.getLogger("inkvoice.tts")
+
+ProgressCallback = Callable[[int, int, str], Awaitable[None] | None]
+
+TAG_RE = re.compile(r"<[^<>]+>")
+PUNCT_RE = re.compile(r"[\s，。！？；：“”‘’「」『』、…—\-\(\)（）《》【】\[\]\.,!?;:'\"~·]+")
+
+
+def check_audio_qc(wav_bytes: bytes, tts_text: str) -> tuple[int, str]:
+    """检查 WAV 合法性、音量 RMS 与中文语速时长，返回 (duration_ms, qc_warning)。"""
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            frames = wf.getnframes()
+            rate = wf.getframerate()
+            sampwidth = wf.getsampwidth()
+            channels = wf.getnchannels()
+            pcm = wf.readframes(frames)
+    except Exception as exc:
+        return 0, f"WAV 解析失败: {exc}"
+
+    if frames == 0 or rate <= 0:
+        return 0, "返回音频为空帧"
+
+    duration_ms = int((frames / rate) * 1000)
+
+    if sampwidth == 2 and pcm:
+        samples = array.array("h")
+        samples.frombytes(pcm)
+        if channels > 1:
+            samples = samples[::channels]
+        if samples:
+            sq_sum = sum(s * s for s in samples)
+            rms = math.sqrt(sq_sum / len(samples))
+            if rms < 35:
+                return duration_ms, "音频几乎静音（RMS 过低）"
+
+    spoken_core = PUNCT_RE.sub("", TAG_RE.sub("", tts_text or ""))
+    char_cnt = len(spoken_core)
+    if char_cnt >= 4:
+        ms_per_char = duration_ms / char_cnt
+        if ms_per_char < 65:
+            return duration_ms, f"语速异常过快或疑似漏读（{int(ms_per_char)}ms/字）"
+        if ms_per_char > 1100:
+            return duration_ms, f"时长异常过长或疑似幻觉拖音（{int(ms_per_char)}ms/字）"
+
+    return duration_ms, ""
+
+
+async def _emit(cb: ProgressCallback | None, progress: int, total: int, message: str) -> None:
+    if cb is None:
+        return
+    res = cb(progress, total, message)
+    if asyncio.iscoroutine(res):
+        await res
+
+
+async def synthesize_single_line(line_id: str) -> dict[str, Any]:
+    line = db.get_script_line(line_id)
+    if not line:
+        raise ValueError(f"台词不存在: {line_id}")
+
+    client, _ = build_tts_client_from_settings()
+    voice_id = line.get("voice_id") or "Charon"
+    p_dir = db.project_dir(line["project_id"])
+    out_path = p_dir / "audio" / line["chapter_id"] / f"{line['id']}.wav"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    wav_bytes = await client.synthesize_line(
+        text=line["tts_text"],
+        voice_id=voice_id,
+        style=line.get("style", ""),
+        voice_prompt=line.get("voice_prompt", ""),
+    )
+    duration_ms, warning = check_audio_qc(wav_bytes, line["tts_text"])
+    out_path.write_bytes(wav_bytes)
+
+    updated = db.update_script_line(
+        line_id,
+        audio_path=str(out_path),
+        duration_ms=duration_ms,
+        synth_status="done",
+        qc_warning=warning,
+    )
+    db.refresh_chapter_synth_status(line["chapter_id"])
+    return updated  # type: ignore[return-value]
+
+
+def group_lines_for_multi_speaker(
+    lines: list[dict[str, Any]],
+    *,
+    max_chars: int = 850,
+    max_lines: int = 12,
+    max_speakers: int = 2,
+) -> list[list[dict[str, Any]]]:
+    """将同章节内相邻的 2~N 角色对话打包成 Multi-Speaker 批次，减少 TTS 请求次数。"""
+    groups: list[list[dict[str, Any]]] = []
+    cur: list[dict[str, Any]] = []
+    cur_voices: list[str] = []
+    cur_chars = 0
+
+    for ln in lines:
+        voice = (ln.get("voice_id") or "Charon").strip()
+        txt_len = len((ln.get("tts_text") or "").strip())
+        same_chapter = bool(cur) and cur[-1]["chapter_id"] == ln["chapter_id"]
+        next_voices = cur_voices if voice in cur_voices else [*cur_voices, voice]
+
+        if (
+            cur
+            and same_chapter
+            and len(next_voices) <= max_speakers
+            and len(cur) < max_lines
+            and (cur_chars + txt_len) <= max_chars
+        ):
+            cur.append(ln)
+            cur_voices = next_voices
+            cur_chars += txt_len
+        else:
+            if cur:
+                groups.append(cur)
+            cur = [ln]
+            cur_voices = [voice]
+            cur_chars = txt_len
+
+    if cur:
+        groups.append(cur)
+    return groups
+
+
+async def synthesize_project_chapters(
+    project_id: str,
+    *,
+    chapter_ids: list[str] | None = None,
+    only_pending_or_warnings: bool = True,
+    progress_cb: ProgressCallback | None = None,
+    cancel_event: asyncio.Event | None = None,
+) -> dict[str, Any]:
+    project = db.get_project(project_id)
+    if not project:
+        raise ValueError(f"项目不存在: {project_id}")
+
+    cfg = db.get_all_settings()
+    client, concurrency = build_tts_client_from_settings()
+    use_multi_speaker = (
+        str(cfg.get("tts_multi_speaker", "true")).strip().lower() in ("1", "true", "yes", "on")
+        and hasattr(client, "synthesize_multi_speaker")
+    )
+    all_chapters = db.list_chapters(project_id, include_raw=False)
+    if chapter_ids:
+        target_set = set(chapter_ids)
+        chapters = [c for c in all_chapters if c["id"] in target_set]
+    else:
+        chapters = all_chapters
+
+    target_lines: list[dict[str, Any]] = []
+    for ch in chapters:
+        lines = db.list_chapter_lines(ch["id"])
+        for ln in lines:
+            audio_exists = bool(ln.get("audio_path")) and Path(ln["audio_path"]).exists()
+            if only_pending_or_warnings:
+                needs_synth = (
+                    ln["synth_status"] != "done"
+                    or not audio_exists
+                    or bool(ln.get("qc_warning"))
+                )
+            else:
+                needs_synth = True
+            if needs_synth:
+                target_lines.append(ln)
+
+    if not target_lines:
+        for ch in chapters:
+            db.refresh_chapter_synth_status(ch["id"])
+        return {"total_lines": 0, "done": 0, "warnings": 0, "errors": 0}
+
+    sem = asyncio.Semaphore(concurrency)
+    p_dir = db.project_dir(project_id)
+    total = len(target_lines)
+    completed = 0
+    warnings_cnt = 0
+    errors_cnt = 0
+    multi_speaker_supported = use_multi_speaker
+
+    max_speakers = max(2, int(getattr(client, "max_multi_speaker_voices", 2)))
+    batches = (
+        group_lines_for_multi_speaker(target_lines, max_speakers=max_speakers)
+        if use_multi_speaker
+        else [[ln] for ln in target_lines]
+    )
+    mode_hint = f"，已启用多角色打包（{len(batches)} 次请求）" if use_multi_speaker and len(batches) < total else ""
+    await _emit(progress_cb, 0, total, f"开始批量配音合成（共 {total} 句，并发 {concurrency}{mode_hint}）...")
+
+    async def synth_single_locked(ln: dict[str, Any]) -> None:
+        nonlocal completed, warnings_cnt, errors_cnt
+        if cancel_event and cancel_event.is_set():
+            return
+        async with sem:
+            if cancel_event and cancel_event.is_set():
+                return
+            voice_id = ln.get("voice_id") or "Charon"
+            out_path = p_dir / "audio" / ln["chapter_id"] / f"{ln['id']}.wav"
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                wav_bytes = await client.synthesize_line(
+                    text=ln["tts_text"],
+                    voice_id=voice_id,
+                    style=ln.get("style", ""),
+                    voice_prompt=ln.get("voice_prompt", ""),
+                )
+                duration_ms, warn = check_audio_qc(wav_bytes, ln["tts_text"])
+                # 若声学 QC 触发异常（如漏读/静音），自动补录 1 次
+                if warn:
+                    retry_bytes = await client.synthesize_line(
+                        text=ln["tts_text"],
+                        voice_id=voice_id,
+                        style=ln.get("style", ""),
+                        voice_prompt=ln.get("voice_prompt", ""),
+                    )
+                    r_dur, r_warn = check_audio_qc(retry_bytes, ln["tts_text"])
+                    if not r_warn or r_dur > duration_ms:
+                        wav_bytes, duration_ms, warn = retry_bytes, r_dur, r_warn
+
+                out_path.write_bytes(wav_bytes)
+                db.update_script_line(
+                    ln["id"],
+                    audio_path=str(out_path),
+                    duration_ms=duration_ms,
+                    synth_status="done",
+                    qc_warning=warn,
+                )
+                if warn:
+                    warnings_cnt += 1
+            except Exception as exc:
+                errors_cnt += 1
+                logger.warning("单句合成失败 line=%s voice=%s: %s", ln["id"], voice_id, exc)
+                db.update_script_line(
+                    ln["id"],
+                    synth_status="error",
+                    qc_warning=f"合成失败: {str(exc)[:120]}",
+                )
+            finally:
+                completed += 1
+                await _emit(
+                    progress_cb,
+                    completed,
+                    total,
+                    f"合成进度 {completed}/{total}（异常提示 {warnings_cnt}，失败 {errors_cnt}）",
+                )
+
+    async def worker_batch(batch: list[dict[str, Any]]) -> None:
+        nonlocal completed, warnings_cnt, multi_speaker_supported
+        if cancel_event and cancel_event.is_set():
+            return
+
+        distinct_voices = list(dict.fromkeys((ln.get("voice_id") or "Charon").strip() for ln in batch))
+        if not (multi_speaker_supported and len(batch) >= 2 and 2 <= len(distinct_voices) <= max_speakers):
+            for ln in batch:
+                await synth_single_locked(ln)
+            return
+
+        voice_to_label = {vid: f"S{idx + 1}" for idx, vid in enumerate(distinct_voices)}
+        speaker_voices = {f"S{idx + 1}": vid for idx, vid in enumerate(distinct_voices)}
+        turns = [(voice_to_label[(ln.get("voice_id") or "Charon").strip()], ln["tts_text"]) for ln in batch]
+        combined_text = " ".join((ln.get("tts_text") or "").strip() for ln in batch)
+
+        fallback_needed = False
+        async with sem:
+            if cancel_event and cancel_event.is_set():
+                return
+            try:
+                wav_bytes = await client.synthesize_multi_speaker(
+                    turns=turns,
+                    speaker_voices=speaker_voices,
+                )
+                duration_ms, warn = check_audio_qc(wav_bytes, combined_text)
+                first = batch[0]
+                out_path = p_dir / "audio" / first["chapter_id"] / f"{first['id']}.wav"
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_bytes(wav_bytes)
+
+                db.update_script_line(
+                    first["id"],
+                    audio_path=str(out_path),
+                    duration_ms=duration_ms,
+                    synth_status="done",
+                    qc_warning=warn,
+                )
+                for rest in batch[1:]:
+                    db.update_script_line(
+                        rest["id"],
+                        audio_path=str(out_path),
+                        duration_ms=0,
+                        synth_status="done",
+                        qc_warning=warn,
+                    )
+                if warn:
+                    warnings_cnt += len(batch)
+                completed += len(batch)
+                await _emit(
+                    progress_cb,
+                    completed,
+                    total,
+                    f"合成进度 {completed}/{total}（异常提示 {warnings_cnt}，失败 {errors_cnt}）",
+                )
+                return
+            except Exception as exc:
+                msg_low = str(exc).lower()
+                logger.warning("多角色打包合成失败，自动回退逐句合成 (%d 句): %s", len(batch), exc)
+                if any(k in msg_low for k in ("multispeaker", "multi_speaker", "speakervoice", "unsupported", "http 400")):
+                    multi_speaker_supported = False
+                fallback_needed = True
+
+        if fallback_needed:
+            for ln in batch:
+                await synth_single_locked(ln)
+
+    await asyncio.gather(*(worker_batch(b) for b in batches))
+    for ch in chapters:
+        db.refresh_chapter_synth_status(ch["id"])
+
+    return {
+        "total_lines": total,
+        "done": completed - errors_cnt,
+        "warnings": warnings_cnt,
+        "errors": errors_cnt,
+    }

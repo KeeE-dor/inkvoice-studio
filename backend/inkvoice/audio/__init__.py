@@ -1,0 +1,160 @@
+"""纯 Python 16-bit PCM 音频裁剪与智能节奏拼接引擎（兼容 Python 3.13+，无 audioop 依赖）。"""
+
+from __future__ import annotations
+
+import array
+import io
+import wave
+from pathlib import Path
+from typing import Any
+
+TARGET_SAMPLE_RATE = 24000
+
+
+def _resample_pcm_mono16(samples: array.array, src_rate: int, dst_rate: int) -> array.array:
+    if src_rate == dst_rate or not samples:
+        return samples
+    ratio = src_rate / dst_rate
+    out_len = max(1, int(len(samples) / ratio))
+    out = array.array("h")
+    n = len(samples)
+    for i in range(out_len):
+        pos = i * ratio
+        idx = int(pos)
+        frac = pos - idx
+        s0 = samples[idx]
+        s1 = samples[idx + 1] if idx + 1 < n else s0
+        out.append(int(s0 + (s1 - s0) * frac))
+    return out
+
+
+def load_and_trim_wav(
+    wav_path: Path,
+    *,
+    silence_threshold: int = 220,
+    keep_pad_ms: int = 55,
+    target_rate: int = TARGET_SAMPLE_RATE,
+) -> tuple[bytes, int]:
+    """读取单句 WAV，转 24kHz 单声道 16-bit PCM 并温和裁剪首尾过长静音。"""
+    raw = wav_path.read_bytes()
+    with wave.open(io.BytesIO(raw), "rb") as wf:
+        rate = wf.getframerate()
+        channels = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
+        pcm = wf.readframes(wf.getnframes())
+
+    if sampwidth != 2 or not pcm:
+        return b"", 0
+
+    samples = array.array("h")
+    samples.frombytes(pcm)
+    if channels > 1:
+        # 多声道取平均降为单声道
+        mono = array.array("h")
+        for i in range(0, len(samples), channels):
+            mono.append(int(sum(samples[i : i + channels]) / channels))
+        samples = mono
+
+    if rate != target_rate:
+        samples = _resample_pcm_mono16(samples, rate, target_rate)
+
+    n = len(samples)
+    if n == 0:
+        return b"", 0
+
+    start = 0
+    while start < n and abs(samples[start]) < silence_threshold:
+        start += 1
+    end = n - 1
+    while end > start and abs(samples[end]) < silence_threshold:
+        end -= 1
+
+    if start >= end:
+        return b"", 0
+
+    pad = int(target_rate * keep_pad_ms / 1000)
+    trim_start = max(0, start - pad)
+    trim_end = min(n, end + 1 + pad)
+    trimmed = samples[trim_start:trim_end]
+    duration_ms = int((len(trimmed) / target_rate) * 1000)
+    return trimmed.tobytes(), duration_ms
+
+
+def _silence_bytes(ms: int, sample_rate: int = TARGET_SAMPLE_RATE) -> bytes:
+    if ms <= 0:
+        return b""
+    frames = int(sample_rate * ms / 1000)
+    return b"\x00\x00" * frames
+
+
+def compute_contextual_pause_ms(prev_line: dict[str, Any] | None, cur_line: dict[str, Any], next_line: dict[str, Any] | None) -> int:
+    """根据角色切换与台词结尾计算自然的句间停顿时长。"""
+    base = int(cur_line.get("pause_after_ms") or 320)
+    if next_line is None:
+        return max(base, 650)
+
+    cur_spk = cur_line.get("speaker_name", "")
+    next_spk = next_line.get("speaker_name", "")
+    if cur_spk == next_spk:
+        # 同一角色连续台词停顿更紧凑
+        return max(120, min(base, 260))
+    if cur_spk == "旁白" or next_spk == "旁白":
+        return max(260, min(base, 550))
+    # 角色之间直接对答
+    return max(220, min(base, 480))
+
+
+def assemble_chapter_wav(
+    lines: list[dict[str, Any]],
+    out_wav_path: Path,
+    *,
+    lead_in_ms: int = 450,
+    sample_rate: int = TARGET_SAMPLE_RATE,
+) -> tuple[int, list[dict[str, Any]]]:
+    """将一章已合成的所有台词 WAV 按上下文节奏拼接为完整章节 WAV，并返回精确时间轴。"""
+    out_wav_path.parent.mkdir(parents=True, exist_ok=True)
+    timeline: list[dict[str, Any]] = []
+    cursor_ms = 0
+
+    with wave.open(str(out_wav_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+
+        lead = _silence_bytes(lead_in_ms, sample_rate)
+        if lead:
+            wf.writeframes(lead)
+            cursor_ms += lead_in_ms
+
+        for i, ln in enumerate(lines):
+            ap = ln.get("audio_path") or ""
+            if not ap or not Path(ap).exists():
+                continue
+            pcm_bytes, dur_ms = load_and_trim_wav(Path(ap), target_rate=sample_rate)
+            if not pcm_bytes or dur_ms <= 0:
+                continue
+
+            start_ms = cursor_ms
+            wf.writeframes(pcm_bytes)
+            cursor_ms += dur_ms
+            end_ms = cursor_ms
+
+            timeline.append(
+                {
+                    "line_id": ln["id"],
+                    "speaker_name": ln["speaker_name"],
+                    "text": ln.get("source_text") or ln.get("tts_text") or "",
+                    "start_ms": start_ms,
+                    "end_ms": end_ms,
+                }
+            )
+
+            prev_ln = lines[i - 1] if i > 0 else None
+            next_ln = lines[i + 1] if i + 1 < len(lines) else None
+            pause_ms = compute_contextual_pause_ms(prev_ln, ln, next_ln)
+            sil = _silence_bytes(pause_ms, sample_rate)
+            if sil:
+                wf.writeframes(sil)
+                cursor_ms += pause_ms
+
+    return cursor_ms, timeline

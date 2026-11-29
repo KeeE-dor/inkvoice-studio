@@ -1,0 +1,303 @@
+"""Drama 3 Studio (Fish Audio Drama 3) 本地 HTTP API 客户端封装。"""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import logging
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from inkvoice.config import BASE_DIR
+
+logger = logging.getLogger("inkvoice.drama3")
+
+
+def _load_voice_transcripts() -> dict[str, str]:
+    csv_path = BASE_DIR / "index-tts" / "voices" / "音色对照表.csv"
+    out: dict[str, str] = {}
+    if not csv_path.exists():
+        return out
+    try:
+        with csv_path.open("r", encoding="utf-8-sig") as f:
+            for row in csv.DictReader(f):
+                fn = (row.get("文件名") or "").strip()
+                txt = (row.get("参考台词文本") or "").strip()
+                if fn and txt:
+                    out[fn.rsplit(".", 1)[0]] = txt
+    except Exception:
+        pass
+    return out
+
+
+class Drama3TTSClient:
+    """对接 nkxx188/Drama3-Studio 本地服务（默认 http://127.0.0.1:8879）。"""
+
+    supports_voice_design = True
+    max_multi_speaker_voices = 8
+
+    def __init__(
+        self,
+        *,
+        base_url: str = "http://127.0.0.1:8879",
+        timeout: float = 300.0,
+    ) -> None:
+        self.base_url = (base_url or "http://127.0.0.1:8879").strip().rstrip("/")
+        self.timeout = timeout
+        self._is_local = "127.0.0.1" in self.base_url or "localhost" in self.base_url
+        self._model_dir: str | None = None
+        self._saved_voice_ids: set[str] | None = None
+        self._uploaded_refs: dict[str, tuple[str, str]] = {}
+        self._transcripts = _load_voice_transcripts()
+
+    def _client(self, timeout: float | None = None) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            base_url=self.base_url,
+            timeout=timeout or self.timeout,
+            trust_env=not self._is_local,
+        )
+
+    async def _ensure_ready_model(self, client: httpx.AsyncClient) -> str:
+        if self._model_dir:
+            return self._model_dir
+        inst = await client.get("/api/instance")
+        if inst.status_code >= 400 or inst.json().get("app") != "drama3-studio":
+            raise RuntimeError(f"未在 {self.base_url} 检测到 Drama 3 Studio，请先启动 Drama 3 Studio。")
+        m_resp = await client.get("/api/model")
+        m_resp.raise_for_status()
+        m_data = m_resp.json()
+        if m_data.get("selected_ready") is not True or not m_data.get("selected_directory"):
+            raise RuntimeError(
+                f"Drama 3 Studio 已启动，但尚未下载并启用模型权重，请先打开 {self.base_url} 在 Settings 中下载并选中模型。"
+            )
+        self._model_dir = str(m_data["selected_directory"])
+        return self._model_dir
+
+    async def test_connection(self) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        async with self._client(timeout=15.0) as client:
+            model_dir = await self._ensure_ready_model(client)
+            v_resp = await client.get("/api/voices")
+            voices = v_resp.json().get("voices", []) if v_resp.status_code == 200 else []
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        return {
+            "ok": True,
+            "provider": "drama3",
+            "model": Path(model_dir).name or model_dir,
+            "latency_ms": elapsed_ms,
+            "voice_count": len(voices),
+        }
+
+    async def _resolve_binding(self, client: httpx.AsyncClient, voice_id: str) -> dict[str, Any] | None:
+        vid = (voice_id or "").strip()
+        if not vid:
+            return None
+        if self._saved_voice_ids is None:
+            try:
+                v_resp = await client.get("/api/voices")
+                if v_resp.status_code == 200:
+                    self._saved_voice_ids = {
+                        str(v["id"]) for v in (v_resp.json().get("voices") or []) if isinstance(v, dict) and v.get("id")
+                    }
+                else:
+                    self._saved_voice_ids = set()
+            except Exception:
+                self._saved_voice_ids = set()
+
+        if vid in self._saved_voice_ids:
+            return {"speaker": 0, "voice_id": vid}
+
+        if vid in self._uploaded_refs:
+            up_id, trans = self._uploaded_refs[vid]
+            return {"speaker": 0, "upload_id": up_id, "transcript": trans}
+
+        voices_dir = BASE_DIR / "index-tts" / "voices"
+        if voices_dir.exists():
+            for ext in (".wav", ".mp3", ".flac", ".ogg", ".m4a"):
+                cand = voices_dir / f"{vid}{ext}"
+                if cand.is_file():
+                    with cand.open("rb") as fp:
+                        up_resp = await client.post("/api/reference-audio", files={"audio": (cand.name, fp)})
+                    up_resp.raise_for_status()
+                    up_id = up_resp.json()["id"]
+                    trans = self._transcripts.get(vid, "")
+                    self._uploaded_refs[vid] = (up_id, trans)
+                    return {"speaker": 0, "upload_id": up_id, "transcript": trans}
+        return None
+
+    async def synthesize_line(
+        self,
+        *,
+        text: str,
+        voice_id: str,
+        style: str = "",
+        voice_prompt: str = "",
+        model: str | None = None,
+    ) -> bytes:
+        clean_text = (text or "").strip()
+        if not clean_text:
+            raise ValueError("待合成文本为空。")
+
+        async with self._client() as client:
+            model_dir = await self._ensure_ready_model(client)
+            binding = await self._resolve_binding(client, voice_id)
+
+            if binding is not None:
+                payload: dict[str, Any] = {
+                    "mode": "tts",
+                    "text": clean_text,
+                    "direction": (style or "").strip(),
+                    "model": model_dir,
+                    "automatic_length": True,
+                    "silence_retry": True,
+                    "voice_bindings": [binding],
+                }
+            elif (voice_prompt or "").strip():
+                payload = {
+                    "mode": "design",
+                    "voice_description": voice_prompt.strip(),
+                    "text": clean_text,
+                    "direction": (style or "").strip(),
+                    "model": model_dir,
+                    "automatic_length": True,
+                    "silence_retry": True,
+                }
+            else:
+                payload = {
+                    "mode": "tts",
+                    "text": clean_text,
+                    "direction": (style or "").strip(),
+                    "model": model_dir,
+                    "automatic_length": True,
+                    "silence_retry": True,
+                }
+
+            sub = await client.post("/api/jobs", json=payload)
+            if sub.status_code >= 400:
+                raise RuntimeError(f"Drama 3 提交任务失败 HTTP {sub.status_code}: {sub.text[:250]}")
+            job_id = sub.json()["id"]
+            logger.info("Drama3 单句任务已提交 job=%s voice=%s chars=%d", job_id, voice_id, len(clean_text))
+
+            deadline = time.monotonic() + self.timeout
+            while time.monotonic() < deadline:
+                await asyncio.sleep(0.5)
+                st_resp = await client.get(f"/api/jobs/{job_id}")
+                st_resp.raise_for_status()
+                job = st_resp.json()
+                status = job.get("status")
+                if status == "complete":
+                    out_path = job.get("output") or (job.get("result") or {}).get("output")
+                    if not out_path or not Path(out_path).is_file():
+                        raise RuntimeError("Drama 3 任务完成但未生成 WAV 文件。")
+                    return await asyncio.to_thread(Path(out_path).read_bytes)
+                if status in ("failed", "error", "cancelled", "incomplete"):
+                    raise RuntimeError(f"Drama 3 合成失败: {job.get('error') or status}")
+
+            raise RuntimeError("Drama 3 合成超时。")
+
+    async def _poll_job_wav(self, client: httpx.AsyncClient, job_id: str) -> bytes:
+        deadline = time.monotonic() + self.timeout
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.5)
+            st_resp = await client.get(f"/api/jobs/{job_id}")
+            st_resp.raise_for_status()
+            job = st_resp.json()
+            status = job.get("status")
+            if status == "complete":
+                out_path = job.get("output") or (job.get("result") or {}).get("output")
+                if not out_path or not Path(out_path).is_file():
+                    raise RuntimeError("Drama 3 任务完成但未生成 WAV 文件。")
+                return await asyncio.to_thread(Path(out_path).read_bytes)
+            if status in ("failed", "error", "cancelled", "incomplete"):
+                raise RuntimeError(f"Drama 3 合成失败: {job.get('error') or status}")
+        raise RuntimeError("Drama 3 合成超时。")
+
+    async def synthesize_multi_speaker(
+        self,
+        *,
+        turns: list[tuple[str, str]],
+        speaker_voices: dict[str, str],
+        model: str | None = None,
+    ) -> bytes:
+        """使用 Drama 3 原生 mode='scene' 在单次请求中合成多角色对话。"""
+        if not turns or len(speaker_voices) < 2:
+            raise ValueError("多角色场景合成至少需要 2 个说话人。")
+
+        async with self._client() as client:
+            model_dir = await self._ensure_ready_model(client)
+            characters: list[dict[str, Any]] = []
+            bindings: list[dict[str, Any]] = []
+            for idx, (label, vid) in enumerate(speaker_voices.items()):
+                binding = await self._resolve_binding(client, vid)
+                if binding is None:
+                    raise RuntimeError(f"Drama 3 场景打包缺少参考音色绑定: {vid}")
+                characters.append({
+                    "name": label,
+                    "speaker": idx,
+                    "description": "Natural expressive voice.",
+                })
+                bindings.append({**binding, "speaker": idx})
+
+            lines = [{"character": spk, "text": txt.strip()} for spk, txt in turns if txt.strip()]
+            payload: dict[str, Any] = {
+                "mode": "scene",
+                "scene": "Audiobook multi-speaker dialogue.",
+                "scene_strategy": "joint",
+                "characters": characters,
+                "lines": lines,
+                "voice_bindings": bindings,
+                "model": model_dir,
+                "automatic_length": True,
+                "silence_retry": True,
+            }
+            sub = await client.post("/api/jobs", json=payload)
+            if sub.status_code >= 400:
+                raise RuntimeError(f"Drama 3 场景任务提交失败 HTTP {sub.status_code}: {sub.text[:250]}")
+            job_id = sub.json()["id"]
+            logger.info("Drama3 场景打包任务已提交 job=%s speakers=%d lines=%d", job_id, len(characters), len(lines))
+            return await self._poll_job_wav(client, job_id)
+
+    async def design_voice(
+        self,
+        *,
+        display_name: str,
+        prompt: str,
+        gender: str = "neutral",
+        language_code: str = "zh-CN",
+        sample_out_path: Path | None = None,
+    ) -> tuple[str, bytes]:
+        """利用 Drama 3 的 Voice Design 生成定制音色并自动存入 Drama 3 音色库。"""
+        audition_text = "你好，这是一段角色专属音色试听，请听听我的声音和语气是否合适。"
+        async with self._client() as client:
+            model_dir = await self._ensure_ready_model(client)
+            payload = {
+                "mode": "design",
+                "voice_description": (prompt or display_name).strip(),
+                "text": audition_text,
+                "direction": "",
+                "model": model_dir,
+                "automatic_length": True,
+                "silence_retry": True,
+            }
+            sub = await client.post("/api/jobs", json=payload)
+            if sub.status_code >= 400:
+                raise RuntimeError(f"Drama 3 Voice Design 提交失败 HTTP {sub.status_code}: {sub.text[:250]}")
+            wav_bytes = await self._poll_job_wav(client, sub.json()["id"])
+
+            save_resp = await client.post(
+                "/api/voices",
+                data={"name": f"[AI定制] {display_name}", "transcript": audition_text, "speaker": "0"},
+                files={"audio": (f"{display_name}.wav", wav_bytes, "audio/wav")},
+            )
+            save_resp.raise_for_status()
+            voice_id = str(save_resp.json()["id"])
+            if self._saved_voice_ids is not None:
+                self._saved_voice_ids.add(voice_id)
+
+        if sample_out_path is not None:
+            sample_out_path.parent.mkdir(parents=True, exist_ok=True)
+            sample_out_path.write_bytes(wav_bytes)
+        return voice_id, wav_bytes

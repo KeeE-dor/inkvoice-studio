@@ -1,0 +1,120 @@
+"""测试纯 Python PCM 音频裁剪、声学 QC、章节拼装及 ffmpeg 导出 MP3/M4B/LRC/SRT。"""
+
+from __future__ import annotations
+
+import io
+import math
+import struct
+import wave
+from pathlib import Path
+
+import pytest
+
+from inkvoice import db
+from inkvoice.audio.exporter import export_project
+from inkvoice.audio.processor import assemble_chapter_wav, load_and_trim_wav
+from inkvoice.tts.synthesizer import check_audio_qc
+
+
+def _make_sine_wav_bytes(duration_ms: int = 800, freq: float = 440.0, rate: int = 24000, amp: int = 8000) -> bytes:
+    n_samples = int(rate * duration_ms / 1000)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        frames = bytearray()
+        # 前后各加 100ms 静音，测试裁剪
+        pad = int(rate * 0.1)
+        for i in range(n_samples):
+            if i < pad or i > n_samples - pad:
+                val = 0
+            else:
+                val = int(amp * math.sin(2 * math.pi * freq * i / rate))
+            frames.extend(struct.pack("<h", val))
+        wf.writeframes(bytes(frames))
+    return buf.getvalue()
+
+
+def test_audio_qc_and_trim(tmp_path: Path):
+    wav_bytes = _make_sine_wav_bytes(duration_ms=1000)
+    dur, warn = check_audio_qc(wav_bytes, "这是一句正常长度的测试台词")
+    assert 950 <= dur <= 1050
+    assert warn == ""
+
+    wav_path = tmp_path / "line1.wav"
+    wav_path.write_bytes(wav_bytes)
+    pcm, trimmed_dur = load_and_trim_wav(wav_path)
+    assert pcm
+    assert 750 <= trimmed_dur <= 950
+
+
+@pytest.mark.asyncio
+async def test_export_mp3_m4b_lrc_srt(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("INKVOICE_DATA_DIR", str(tmp_path / "data"))
+    db.init_db()
+    proj = db.create_project(title="测试有声书", author="测试作者")
+    p_dir = db.project_dir(proj["id"])
+
+    # 添加两章并挂载合成 WAV
+    sf = db.add_source_file_with_chapters(
+        proj["id"],
+        "book.txt",
+        "txt",
+        str(p_dir / "sources" / "book.txt"),
+        [
+            {"volume_title": "卷一", "title": "第一章 起航", "raw_text": "风起云涌。"},
+            {"volume_title": "卷一", "title": "第二章 归途", "raw_text": "月落乌啼。"},
+        ],
+    )
+    assert sf["chapter_count"] == 2
+    chapters = db.list_chapters(proj["id"])
+
+    for ch in chapters:
+        db.replace_chapter_lines(
+            ch["id"],
+            proj["id"],
+            [
+                {
+                    "speaker_name": "旁白",
+                    "source_text": ch["title"],
+                    "tts_text": ch["title"],
+                    "pause_after_ms": 300,
+                }
+            ],
+        )
+        line = db.list_chapter_lines(ch["id"])[0]
+        wav_file = p_dir / "audio" / ch["id"] / f"{line['id']}.wav"
+        wav_file.parent.mkdir(parents=True, exist_ok=True)
+        wav_file.write_bytes(_make_sine_wav_bytes(700))
+        db.update_script_line(line["id"], audio_path=str(wav_file), duration_ms=700, synth_status="done")
+
+    # 直接测试章节拼装
+    ch_wav = tmp_path / "ch1.wav"
+    total_ms, timeline = assemble_chapter_wav(db.list_chapter_lines(chapters[0]["id"]), ch_wav)
+    assert total_ms > 500
+    assert len(timeline) == 1
+
+    # 真实调用 imageio-ffmpeg 导出 MP3 / M4B / LRC / SRT
+    exported = await export_project(
+        proj["id"],
+        formats=["mp3", "m4b", "lrc", "srt"],
+        loudnorm=False,
+    )
+    exts = {f["ext"] for f in exported}
+    assert {"mp3", "m4b", "lrc", "srt"}.issubset(exts)
+    for f in exported:
+        assert f["size_bytes"] > 0
+
+    # 测试自定义分组导出（多章合并为一个文件）
+    bundled = await export_project(
+        proj["id"],
+        formats=["mp3", "m4b", "lrc", "srt"],
+        bundles=[{"name": "第一卷合集", "chapter_ids": [chapters[0]["id"], chapters[1]["id"]]}],
+        loudnorm=False,
+    )
+    bundle_names = {f["filename"] for f in bundled}
+    assert "01_第一卷合集.mp3" in bundle_names
+    assert "01_第一卷合集.m4b" in bundle_names
+    assert "01_第一卷合集.lrc" in bundle_names
+    assert "01_第一卷合集.srt" in bundle_names

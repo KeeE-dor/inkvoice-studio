@@ -1,0 +1,233 @@
+"""测试 LLM JSON 容错提取、行内标签白名单清洗与原文覆盖率校验。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from openai import BadRequestError
+
+from inkvoice import db
+from inkvoice.llm.analyzer import analyze_project
+from inkvoice.llm.client import OpenAICompatibleClient, extract_json_payload
+from inkvoice.llm.director import (
+    check_verbatim_coverage,
+    merge_consecutive_speaker_lines,
+    sanitize_style,
+    sanitize_tts_text,
+)
+
+
+def test_extract_json_payload_handles_think_and_fences():
+    raw = """<think>
+让我先分析一下这段剧情……
+</think>
+```json
+{
+  "lines": [
+    {"speaker": "旁白", "source_text": "夜色如墨。", "tts_text": "夜色如墨。"},
+  ]
+}
+```"""
+    parsed = extract_json_payload(raw)
+    assert parsed["lines"][0]["speaker"] == "旁白"
+
+
+def test_extract_json_payload_salvages_truncated_lines():
+    truncated = """{
+  "lines": [
+    {"speaker": "旁白", "source_text": "第一句。", "tts_text": "第一句。"},
+    {"speaker": "林风", "source_text": "“走！”", "tts_text": "走！"},
+    {"speaker": "苏晴", "source_text": "还没有闭合"""
+    parsed = extract_json_payload(truncated)
+    assert len(parsed["lines"]) == 2
+    assert parsed["lines"][1]["speaker"] == "林风"
+
+
+def test_sanitize_tts_text_keeps_whitelist_and_strips_hallucinated_sfx():
+    text = "<sigh> 你真的要走吗？<footsteps> <SHORT PAUSE> 我等你回来。<door slam>"
+    cleaned = sanitize_tts_text(text)
+    assert "<sigh>" in cleaned
+    assert "<short pause>" in cleaned
+    assert "<footsteps>" not in cleaned
+    assert "<door slam>" not in cleaned
+
+
+def test_sanitize_style_truncates_long_blocks():
+    long_style = "word " * 30
+    cleaned = sanitize_style(long_style)
+    assert len(cleaned) <= 80
+
+
+def test_check_verbatim_coverage():
+    raw_chunk = "“你别走！”林霜喊道，眼里满是不舍。"
+    good_lines = [
+        {"source_text": "“你别走！”"},
+        {"source_text": "林霜喊道，眼里满是不舍。"},
+    ]
+    bad_lines = [{"source_text": "林霜喊道。"}]
+    assert check_verbatim_coverage(raw_chunk, good_lines) >= 0.99
+    assert check_verbatim_coverage(raw_chunk, bad_lines) < 0.5
+
+
+@pytest.mark.asyncio
+async def test_llm_client_retries_retriable_upstream_400(monkeypatch):
+    calls = 0
+
+    async def fake_sleep(_sec: float):
+        return None
+
+    class FakeCompletions:
+        async def create(self, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                req = httpx.Request("POST", "https://relay.example.com/v1/chat/completions")
+                resp = httpx.Response(400, request=req, json={"error": {"message": "API key not valid"}})
+                raise BadRequestError("Error code: 400 - API key not valid. Please pass a valid API key.", response=resp, body=None)
+            if kwargs.get("stream"):
+                async def _gen():
+                    yield SimpleNamespace(
+                        choices=[SimpleNamespace(delta=SimpleNamespace(content='{"ok": true}'))]
+                    )
+                return _gen()
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content='{"ok": true}'))]
+            )
+
+    monkeypatch.setattr("inkvoice.llm.client.asyncio.sleep", fake_sleep)
+    client = OpenAICompatibleClient(base_url="https://relay.example.com/v1", api_key="sk-test", model="gemini-4-hydrogen")
+    client.client.chat.completions = FakeCompletions()  # type: ignore[assignment]
+
+    res = await client.chat_json("sys", "user")
+    assert res == {"ok": True}
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_analyzer_packs_multiple_chapters_into_single_batch(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("INKVOICE_DATA_DIR", str(tmp_path / "data"))
+    db.init_db()
+    db.update_settings({"llm_api_key": "sk-test", "llm_analyze_chunk_chars": "25000"})
+
+    proj = db.create_project(title="批量喂入测试书")
+    p_dir = db.project_dir(proj["id"])
+    db.add_source_file_with_chapters(
+        proj["id"],
+        "test.txt",
+        "txt",
+        str(p_dir / "sources" / "test.txt"),
+        [
+            {"volume_title": "卷一", "title": "第一章", "raw_text": "“走！”林风说道。"},
+            {"volume_title": "卷一", "title": "第二章", "raw_text": "“好。”苏晴点头。"},
+            {"volume_title": "卷一", "title": "第三章", "raw_text": "夜色降临了。"},
+        ],
+    )
+    chapters = db.list_chapters(proj["id"])
+    prompts_seen: list[str] = []
+
+    class FakeLLM:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def chat_json(self, system_prompt: str, user_prompt: str, **kwargs):
+            prompts_seen.append(system_prompt)
+            if "chapters" in system_prompt and "characters_seen" in system_prompt:
+                return {
+                    "chapters": [
+                        {"chapter_id": ch["id"], "title": ch["title"], "synopsis": f"{ch['title']}梗概", "scene_mood": "紧张"}
+                        for ch in chapters
+                    ],
+                    "pov_hint": "第三人称旁白",
+                    "characters_seen": [{"name": "林风", "aliases": [], "gender": "male", "age_group": "teen", "personality": "果决", "vocal_clues": "", "dialogue_count": 2}],
+                }
+            return {
+                "genre": "玄幻",
+                "narrator_pov": "third_person",
+                "characters": [
+                    {"canonical_name": "旁白", "aliases": [], "role_tier": "narrator", "gender": "male", "age_group": "adult", "personality": "沉稳", "vocal_clues": "", "voice_description_zh": "沉稳旁白", "voice_prompt": "Warm male narrator.", "archetype_key": "", "estimated_lines": 10},
+                    {"canonical_name": "林风", "aliases": [], "role_tier": "major", "gender": "male", "age_group": "teen", "personality": "果决", "vocal_clues": "", "voice_description_zh": "少年音", "voice_prompt": "Youthful male.", "archetype_key": "", "estimated_lines": 5},
+                ],
+            }
+
+    monkeypatch.setattr("inkvoice.llm.analyzer.OpenAICompatibleClient", FakeLLM)
+    res = await analyze_project(proj["id"])
+    assert res["chapters_analyzed"] == 3
+    # 1 次 Pass A1 批量请求 + 1 次 Pass A2 选角汇总请求 = 2 次
+    assert len(prompts_seen) == 2
+    refreshed = db.list_chapters(proj["id"])
+    assert all(c["analysis_status"] == "done" and "梗概" in c["synopsis"] for c in refreshed)
+
+
+def test_merge_consecutive_speaker_lines():
+    lines = [
+        {"speaker_name": "旁白", "character_id": "c1", "source_text": "第一句。", "tts_text": "第一句。", "style": "", "pause_after_ms": 300},
+        {"speaker_name": "旁白", "character_id": "c1", "source_text": "第二句。", "tts_text": "第二句。", "style": "", "pause_after_ms": 500},
+        {"speaker_name": "旁白", "character_id": "c1", "source_text": "第三句。", "tts_text": "第三句。", "style": "", "pause_after_ms": 300},
+        {"speaker_name": "林风", "character_id": "c2", "source_text": "走吧。", "tts_text": "走吧。", "style": "firm", "pause_after_ms": 300},
+    ]
+    merged = merge_consecutive_speaker_lines(lines, max_chars=400)
+    assert len(merged) == 2
+    assert merged[0]["speaker_name"] == "旁白"
+    assert "<short pause>" in merged[0]["tts_text"]
+    assert merged[1]["speaker_name"] == "林风"
+
+
+@pytest.mark.asyncio
+async def test_llm_client_falls_back_to_next_model(monkeypatch):
+    import httpx
+    from openai import RateLimitError
+    from inkvoice.llm.client import OpenAICompatibleClient
+
+    async def _fast_sleep(_):
+        return None
+
+    monkeypatch.setattr("inkvoice.llm.client.asyncio.sleep", _fast_sleep)
+
+    client = OpenAICompatibleClient(
+        base_url="https://relay.example.com/v1",
+        api_key="sk-test",
+        model="model-primary, model-backup",
+    )
+    assert client.models == ["model-primary", "model-backup"]
+
+    called_models: list[str] = []
+
+    class FakeChunk:
+        def __init__(self, text: str):
+            delta = type("D", (), {"content": text})()
+            choice = type("C", (), {"delta": delta})()
+            self.choices = [choice]
+
+    class FakeStream:
+        def __init__(self, text: str):
+            self._items = [FakeChunk(text)]
+
+        def __aiter__(self):
+            self._idx = 0
+            return self
+
+        async def __anext__(self):
+            if self._idx >= len(self._items):
+                raise StopAsyncIteration
+            item = self._items[self._idx]
+            self._idx += 1
+            return item
+
+    async def fake_create(**kwargs):
+        m = kwargs["model"]
+        called_models.append(m)
+        if m == "model-primary":
+            req = httpx.Request("POST", "https://relay.example.com/v1/chat/completions")
+            resp = httpx.Response(429, request=req)
+            raise RateLimitError("rate limited", response=resp, body={"error": "429"})
+        return FakeStream('{"ok": true, "used": "backup"}')
+
+    monkeypatch.setattr(client.client.chat.completions, "create", fake_create)
+    res = await client.chat_json("sys", "user")
+    assert res == {"ok": True, "used": "backup"}
+    assert client.last_used_model == "model-backup"
+    assert called_models.count("model-primary") == 4
+    assert called_models[-1] == "model-backup"

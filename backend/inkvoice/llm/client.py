@@ -1,0 +1,257 @@
+"""OpenAI 兼容接口异步客户端（支持 JSON 模式自动降级、思维链标签剥离与指数退避重试）。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+from typing import Any
+
+from openai import APIConnectionError, APIError, APITimeoutError, AsyncOpenAI, BadRequestError, RateLimitError
+
+logger = logging.getLogger("inkvoice.llm")
+
+THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
+RETRIABLE_400_HINTS = (
+    "api key not valid",
+    "invalid api key",
+    "upstream",
+    "channel",
+    "quota",
+    "overloaded",
+    "temporarily",
+    "try again",
+)
+
+
+TRAILING_COMMA_RE = re.compile(r",(\s*[}\]])")
+
+
+def _salvage_truncated_array_object(text: str) -> dict[str, Any] | None:
+    """当大模型因 max_tokens 截断未闭合 ]} 时，抢救其中所有已经完整的 JSON 子对象。"""
+    key_match = re.search(r'"(lines|chapters|characters)"\s*:\s*\[', text)
+    if not key_match:
+        return None
+    key_name = key_match.group(1)
+    arr_pos = key_match.end() - 1
+    items: list[dict[str, Any]] = []
+    in_str = False
+    escape = False
+    depth = 0
+    obj_start = -1
+
+    for i in range(arr_pos + 1, len(text)):
+        ch = text[i]
+        if escape:
+            escape = False
+            continue
+        if ch == "\\" and in_str:
+            escape = True
+            continue
+        if ch == '"':
+            in_str = not in_str
+            continue
+        if in_str:
+            continue
+        if ch == "{":
+            if depth == 0:
+                obj_start = i
+            depth += 1
+        elif ch == "}":
+            if depth > 0:
+                depth -= 1
+                if depth == 0 and obj_start != -1:
+                    snippet = TRAILING_COMMA_RE.sub(r"\1", text[obj_start : i + 1])
+                    try:
+                        parsed = json.loads(snippet)
+                        if isinstance(parsed, dict):
+                            items.append(parsed)
+                    except json.JSONDecodeError:
+                        pass
+                    obj_start = -1
+        elif ch == "]" and depth == 0:
+            break
+
+    if items:
+        return {key_name: items}
+    return None
+
+
+def extract_json_payload(raw_text: str) -> Any:
+    """从大模型文本输出中稳健提取 JSON 对象或数组。"""
+    cleaned = THINK_BLOCK_RE.sub("", raw_text or "").strip()
+    fence_match = FENCE_RE.search(cleaned)
+    if fence_match:
+        cleaned = fence_match.group(1).strip()
+
+    for candidate in (cleaned, TRAILING_COMMA_RE.sub(r"\1", cleaned)):
+        try:
+            return json.loads(candidate)
+        except json.JSONDecodeError:
+            pass
+
+    # 尝试定位最外层 { ... } 或 [ ... ]
+    obj_start = cleaned.find("{")
+    arr_start = cleaned.find("[")
+    candidates: list[tuple[int, str, str]] = []
+    if obj_start != -1:
+        candidates.append((obj_start, "{", "}"))
+    if arr_start != -1:
+        candidates.append((arr_start, "[", "]"))
+    candidates.sort(key=lambda x: x[0])
+
+    for start, _open_ch, close_ch in candidates:
+        end = cleaned.rfind(close_ch)
+        if end > start:
+            snippet = TRAILING_COMMA_RE.sub(r"\1", cleaned[start : end + 1])
+            try:
+                return json.loads(snippet)
+            except json.JSONDecodeError:
+                continue
+
+    salvaged = _salvage_truncated_array_object(cleaned)
+    if salvaged is not None:
+        return salvaged
+
+    raise ValueError(f"无法从模型输出解析有效 JSON，原始片段: {cleaned[:300]}")
+
+
+def _parse_model_list(model_spec: str) -> list[str]:
+    parts = [p.strip() for p in re.split(r"[,，\r\n]+", model_spec or "") if p.strip()]
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for item in parts:
+        if item not in seen:
+            seen.add(item)
+            ordered.append(item)
+    return ordered
+
+
+class OpenAICompatibleClient:
+    """通用 OpenAI 兼容 Chat Completions 异步封装，支持多模型顺延备选与重试。"""
+
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str,
+        model: str,
+        concurrency: int = 4,
+        json_mode: str = "auto",
+        timeout: float = 300.0,
+    ) -> None:
+        if not api_key:
+            raise ValueError("尚未配置 LLM API Key，请先在右上角「接口配置」中填写。")
+        self.base_url = (base_url or "https://api.openai.com/v1").strip().rstrip("/")
+        self.api_key = api_key.strip()
+        self.models = _parse_model_list(model)
+        if not self.models:
+            raise ValueError("尚未配置 LLM 模型名称，请先在右上角「接口配置」中填写。")
+        self.model = self.models[0]
+        self.last_used_model = self.models[0]
+        self.json_mode = json_mode or "auto"
+        self.semaphore = asyncio.Semaphore(max(1, int(concurrency)))
+        self.client = AsyncOpenAI(
+            api_key=self.api_key,
+            base_url=self.base_url,
+            timeout=timeout,
+        )
+
+    async def chat_json(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.2,
+        max_tokens: int = 4096,
+    ) -> Any:
+        last_err: Exception | None = None
+        max_attempts = 4 if len(self.models) > 1 else 5
+
+        for current_model in self.models:
+            use_json_format = self.json_mode in ("auto", "json_object")
+            for attempt in range(max_attempts):
+                async with self.semaphore:
+                    try:
+                        logger.info("LLM 请求 model=%s attempt=%d/%d", current_model, attempt + 1, max_attempts)
+                        kwargs: dict[str, Any] = {
+                            "model": current_model,
+                            "messages": [
+                                {"role": "system", "content": system_prompt},
+                                {"role": "user", "content": user_prompt},
+                            ],
+                            "temperature": temperature,
+                            "max_tokens": max_tokens,
+                        }
+                        if use_json_format:
+                            kwargs["response_format"] = {"type": "json_object"}
+                        kwargs["stream"] = True
+
+                        stream = await self.client.chat.completions.create(**kwargs)
+                        parts: list[str] = []
+                        async for chunk in stream:
+                            choices = getattr(chunk, "choices", None)
+                            if not choices:
+                                continue
+                            delta = getattr(choices[0], "delta", None)
+                            piece = getattr(delta, "content", None) if delta else None
+                            if piece:
+                                parts.append(piece)
+                        content = "".join(parts)
+                        result = extract_json_payload(content)
+                        self.last_used_model = current_model
+                        logger.info("LLM 响应成功 model=%s chars=%d", current_model, len(content))
+                        return result
+                    except BadRequestError as exc:
+                        msg = str(exc).lower()
+                        logger.warning("LLM 400 错误 model=%s: %s", current_model, str(exc)[:200])
+                        if use_json_format and ("response_format" in msg or "json_object" in msg or "json" in msg):
+                            use_json_format = False
+                            last_err = exc
+                            continue
+                        if any(hint in msg for hint in RETRIABLE_400_HINTS):
+                            last_err = exc
+                            if attempt < max_attempts - 1:
+                                await asyncio.sleep(2.0 * (2**attempt))
+                                continue
+                            break
+                        if len(self.models) > 1:
+                            last_err = exc
+                            break
+                        raise
+                    except RateLimitError as exc:
+                        last_err = exc
+                        logger.warning("LLM 429 限流 model=%s attempt=%d/%d", current_model, attempt + 1, max_attempts)
+                        if attempt == max_attempts - 1:
+                            break
+                        # 429 限流采用更长退避，等待上游 RPM/TPM 窗口恢复
+                        await asyncio.sleep(min(40.0, 5.0 * (2**attempt)))
+                    except (APIConnectionError, APITimeoutError, APIError, ValueError) as exc:
+                        last_err = exc
+                        logger.warning("LLM 请求异常 model=%s attempt=%d/%d: %s", current_model, attempt + 1, max_attempts, str(exc)[:200])
+                        if getattr(exc, "status_code", None) == 404 and len(self.models) > 1:
+                            break
+                        if attempt == max_attempts - 1:
+                            break
+                        await asyncio.sleep(2.0 * (2**attempt))
+
+        raise RuntimeError(f"LLM 请求失败: {last_err}") from last_err
+
+    async def test_connection(self) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        data = await self.chat_json(
+            system_prompt="You are a connectivity test helper. Reply only with JSON.",
+            user_prompt='Return {"ok": true, "greeting": "ready"}',
+            temperature=0.0,
+            max_tokens=100,
+        )
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        return {
+            "ok": True,
+            "model": self.last_used_model,
+            "models": self.models,
+            "base_url": self.base_url,
+            "latency_ms": elapsed_ms,
+            "echo": data,
+        }

@@ -1,0 +1,184 @@
+"""Stage C 批量语音合成、音频流试听与有声书导出路由。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from inkvoice import db
+from inkvoice.audio.exporter import export_project, list_exported_files
+from inkvoice.jobs import job_manager
+from inkvoice.llm.analyzer import analyze_project
+from inkvoice.llm.director import direct_chapters
+from inkvoice.models import ExportRequest, SynthesizeRequest
+from inkvoice.tts.synthesizer import synthesize_project_chapters
+
+router = APIRouter(prefix="/api", tags=["audio"])
+
+
+@router.post("/projects/{project_id}/synthesize")
+async def start_synthesize(project_id: str, body: SynthesizeRequest | None = None) -> dict:
+    if not db.get_project(project_id):
+        raise HTTPException(status_code=404, detail="项目不存在")
+    req = body or SynthesizeRequest()
+    job = job_manager.start_job(
+        project_id,
+        "synthesize",
+        lambda cb, cancel: synthesize_project_chapters(
+            project_id,
+            chapter_ids=req.chapter_ids,
+            only_pending_or_warnings=req.only_pending_or_warnings,
+            progress_cb=cb,
+            cancel_event=cancel,
+        ),
+        message="正在准备批量配音合成...",
+    )
+    return {"job": job}
+
+
+@router.get("/audio/line/{line_id}")
+def get_line_audio(line_id: str):
+    line = db.get_script_line(line_id)
+    if not line or not line.get("audio_path"):
+        raise HTTPException(status_code=404, detail="该台词尚未合成音频")
+    ap = Path(line["audio_path"])
+    if not ap.exists():
+        raise HTTPException(status_code=404, detail="音频文件不存在")
+    return FileResponse(ap, media_type="audio/wav")
+
+
+@router.get("/audio/sample/{character_id}")
+def get_sample_audio(character_id: str, kind: str = "sample"):
+    ch = db.get_character(character_id)
+    if not ch:
+        raise HTTPException(status_code=404, detail="角色不存在")
+    p_dir = db.project_dir(ch["project_id"])
+    if kind == "audition":
+        ap = p_dir / "samples" / f"{ch['id']}_audition.wav"
+    else:
+        ap = Path(ch["sample_audio_path"]) if ch.get("sample_audio_path") else (p_dir / "samples" / f"{ch['id']}.wav")
+    if not ap.exists():
+        raise HTTPException(status_code=404, detail="暂无音色试听样本")
+    return FileResponse(ap, media_type="audio/wav")
+
+
+@router.post("/projects/{project_id}/export")
+async def start_export(project_id: str, body: ExportRequest | None = None) -> dict:
+    if not db.get_project(project_id):
+        raise HTTPException(status_code=404, detail="项目不存在")
+    req = body or ExportRequest()
+    job = job_manager.start_job(
+        project_id,
+        "export",
+        lambda cb, _cancel: export_project(
+            project_id,
+            formats=req.formats,
+            chapter_ids=req.chapter_ids,
+            bundles=[b.model_dump() for b in req.bundles] if req.bundles else None,
+            loudnorm=req.loudnorm,
+            mp3_bitrate=req.mp3_bitrate,
+            m4b_bitrate=req.m4b_bitrate,
+            progress_cb=cb,
+        ),
+        message="正在准备导出有声书...",
+    )
+    return {"job": job}
+
+
+@router.get("/projects/{project_id}/exports")
+def get_exports(project_id: str) -> dict:
+    if not db.get_project(project_id):
+        raise HTTPException(status_code=404, detail="项目不存在")
+    return {"files": list_exported_files(project_id)}
+
+
+@router.get("/projects/{project_id}/exports/{filename}")
+def download_export(project_id: str, filename: str):
+    exports_dir = (db.project_dir(project_id) / "exports").resolve()
+    target = (exports_dir / filename).resolve()
+    if target.parent != exports_dir or not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="导出文件不存在")
+    return FileResponse(target, filename=target.name)
+
+
+class OneClickRequest(BaseModel):
+    chapter_ids: list[str] | None = None
+    formats: list[str] = Field(default_factory=lambda: ["mp3", "lrc", "m4b"])
+    enable_review: bool = True
+
+
+@router.post("/projects/{project_id}/one-click-generate")
+async def one_click_generate(project_id: str, body: OneClickRequest | None = None) -> dict:
+    """一键全自动执行：剧情分析选角 -> 智能分配音色 -> 剧本编排 -> 语音合成 -> 导出成品。"""
+    from inkvoice.routers.cast import auto_assign_voices
+
+    if not db.get_project(project_id):
+        raise HTTPException(status_code=404, detail="项目不存在")
+    req = body or OneClickRequest()
+
+    async def _run_pipeline(cb, cancel):
+        await cb(0, 4, "[1/4] 正在进行全书剧情分析与角色提取...")
+        await analyze_project(
+            project_id,
+            chapter_ids=req.chapter_ids,
+            force=False,
+            progress_cb=lambda p, t, m: cb(0, 4, f"[1/4 分析选角] {m}"),
+            cancel_event=cancel,
+        )
+        if cancel.is_set():
+            return {"cancelled": True}
+
+        cfg = db.get_all_settings()
+        if (cfg.get("tts_openai_voices") or "").strip() or cfg.get("tts_provider") in ("openai_compatible", "drama3"):
+            await cb(1, 4, "[2/4] 正在为角色智能分配音色...")
+            try:
+                await auto_assign_voices(project_id)
+            except Exception:
+                pass
+        if cancel.is_set():
+            return {"cancelled": True}
+
+        await cb(2, 4, "[2/4] 正在进行 AI 剧本导演编排...")
+        await direct_chapters(
+            project_id,
+            chapter_ids=req.chapter_ids,
+            force=False,
+            enable_review=req.enable_review,
+            progress_cb=lambda p, t, m: cb(1, 4, f"[2/4 剧本编排] {m}"),
+            cancel_event=cancel,
+        )
+        if cancel.is_set():
+            return {"cancelled": True}
+
+        await cb(3, 4, "[3/4] 正在批量合成角色语音...")
+        await synthesize_project_chapters(
+            project_id,
+            chapter_ids=req.chapter_ids,
+            only_pending_or_warnings=True,
+            progress_cb=lambda p, t, m: cb(2, 4, f"[3/4 语音合成] {m}"),
+            cancel_event=cancel,
+        )
+        if cancel.is_set():
+            return {"cancelled": True}
+
+        await cb(3, 4, "[4/4] 正在拼接母带并导出有声书成品...")
+        exp = await export_project(
+            project_id,
+            chapter_ids=req.chapter_ids,
+            formats=req.formats,
+            loudnorm=True,
+            progress_cb=lambda p, t, m: cb(3, 4, f"[4/4 成品导出] {m}"),
+        )
+        await cb(4, 4, "一键生成全书完成！")
+        return exp
+
+    job = job_manager.start_job(
+        project_id,
+        "one_click",
+        _run_pipeline,
+        message="正在启动一键全流程生成...",
+    )
+    return {"job": job}
