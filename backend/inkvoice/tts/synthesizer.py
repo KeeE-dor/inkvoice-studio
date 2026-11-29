@@ -166,8 +166,10 @@ def group_lines_for_same_speaker(
     *,
     max_chars: int = 160,
     max_lines: int = 4,
+    narrator_max_chars: int = 280,
+    narrator_max_lines: int = 8,
 ) -> list[list[dict[str, Any]]]:
-    """将同章且编号严格相邻的同角色同情绪短句合并，减少本地/远端推理次数。"""
+    """将同章且编号严格相邻的同角色短句合并（旁白放宽 style 差异以保持整段声线连贯）。"""
     groups: list[list[dict[str, Any]]] = []
     cur: list[dict[str, Any]] = []
     cur_chars = 0
@@ -179,16 +181,24 @@ def group_lines_for_same_speaker(
             same_chapter = prev["chapter_id"] == ln["chapter_id"]
             contiguous = int(ln.get("line_index", -1)) == int(prev.get("line_index", -1)) + 1
             same_voice = (prev.get("voice_id") or "Charon").strip() == (ln.get("voice_id") or "Charon").strip()
-            same_style = (prev.get("style") or "").strip().lower() == (ln.get("style") or "").strip().lower()
+            both_narrator = (
+                (prev.get("speaker_name") or "").strip() == "旁白"
+                and (ln.get("speaker_name") or "").strip() == "旁白"
+            )
+            same_style = both_narrator or (
+                (prev.get("style") or "").strip().lower() == (ln.get("style") or "").strip().lower()
+            )
             same_prompt = (prev.get("voice_prompt") or "").strip() == (ln.get("voice_prompt") or "").strip()
+            limit_lines = narrator_max_lines if both_narrator else max_lines
+            limit_chars = narrator_max_chars if both_narrator else max_chars
             can_merge = (
                 same_chapter
                 and contiguous
                 and same_voice
                 and same_style
                 and same_prompt
-                and len(cur) < max_lines
-                and (cur_chars + txt_len) <= max_chars
+                and len(cur) < limit_lines
+                and (cur_chars + txt_len) <= limit_chars
             )
         else:
             can_merge = False
@@ -336,6 +346,30 @@ async def synthesize_project_chapters(
             f"合成进度 {completed}/{total}（{eta_hint}异常提示 {warnings_cnt}，失败 {errors_cnt}）",
         )
 
+    def _effective_style(ln: dict[str, Any]) -> str:
+        # Drama 3 旁白不传杂乱的 direction，防止相邻旁白音色/语速漂移
+        if provider == "drama3" and (ln.get("speaker_name") or "").strip() == "旁白":
+            return ""
+        return ln.get("style", "")
+
+    async def _call_synth_line(
+        *,
+        text: str,
+        voice_id: str,
+        style: str,
+        voice_prompt: str,
+        seed_offset: int = 0,
+    ) -> bytes:
+        kwargs: dict[str, Any] = {
+            "text": text,
+            "voice_id": voice_id,
+            "style": style,
+            "voice_prompt": voice_prompt,
+        }
+        if seed_offset and getattr(client, "supports_seed_offset", False):
+            kwargs["seed_offset"] = seed_offset
+        return await client.synthesize_line(**kwargs)
+
     async def synth_single_locked(ln: dict[str, Any]) -> None:
         nonlocal completed, warnings_cnt, errors_cnt
         if cancel_event and cancel_event.is_set():
@@ -344,21 +378,23 @@ async def synthesize_project_chapters(
             if cancel_event and cancel_event.is_set():
                 return
             voice_id = ln.get("voice_id") or "Charon"
+            eff_style = _effective_style(ln)
             try:
-                wav_bytes = await client.synthesize_line(
+                wav_bytes = await _call_synth_line(
                     text=ln["tts_text"],
                     voice_id=voice_id,
-                    style=ln.get("style", ""),
+                    style=eff_style,
                     voice_prompt=ln.get("voice_prompt", ""),
                 )
                 duration_ms, warn = check_audio_qc(wav_bytes, ln["tts_text"])
-                # 若声学 QC 触发异常（如漏读/截断；已内置静音重试的引擎跳过静音重录），自动补录 1 次
+                # 若声学 QC 触发异常（如漏读/截断；已内置静音重试的引擎跳过静音重录），自动换 seed 补录 1 次
                 if _should_retry_qc(client, warn):
-                    retry_bytes = await client.synthesize_line(
+                    retry_bytes = await _call_synth_line(
                         text=ln["tts_text"],
                         voice_id=voice_id,
-                        style=ln.get("style", ""),
+                        style=eff_style,
                         voice_prompt=ln.get("voice_prompt", ""),
+                        seed_offset=1,
                     )
                     r_dur, r_warn = check_audio_qc(retry_bytes, ln["tts_text"])
                     if not r_warn or r_dur > duration_ms:
@@ -388,25 +424,27 @@ async def synthesize_project_chapters(
             return
         first = group[0]
         voice_id = first.get("voice_id") or "Charon"
+        eff_style = _effective_style(first)
         combined_text = "\n".join((ln.get("tts_text") or "").strip() for ln in group if (ln.get("tts_text") or "").strip())
         fallback_needed = False
         async with sem:
             if cancel_event and cancel_event.is_set():
                 return
             try:
-                wav_bytes = await client.synthesize_line(
+                wav_bytes = await _call_synth_line(
                     text=combined_text,
                     voice_id=voice_id,
-                    style=first.get("style", ""),
+                    style=eff_style,
                     voice_prompt=first.get("voice_prompt", ""),
                 )
                 duration_ms, warn = check_audio_qc(wav_bytes, combined_text)
                 if _should_retry_qc(client, warn):
-                    retry_bytes = await client.synthesize_line(
+                    retry_bytes = await _call_synth_line(
                         text=combined_text,
                         voice_id=voice_id,
-                        style=first.get("style", ""),
+                        style=eff_style,
                         voice_prompt=first.get("voice_prompt", ""),
+                        seed_offset=1,
                     )
                     r_dur, r_warn = check_audio_qc(retry_bytes, combined_text)
                     if not r_warn or r_dur > duration_ms:

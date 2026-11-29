@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import hashlib
 import logging
 import time
 from pathlib import Path
@@ -33,11 +34,20 @@ def _load_voice_transcripts() -> dict[str, str]:
     return out
 
 
+def _stable_voice_seed(voice_id: str, seed_offset: int = 0) -> int:
+    """基于音色 ID 生成稳定正整数 seed，降低同一角色跨句合成时的起调/语速漂移。"""
+    key = (voice_id or "default").strip().encode("utf-8")
+    digest = hashlib.sha256(key).digest()
+    base = 1000 + (int.from_bytes(digest[:4], "big") % 2_000_000_000)
+    return base + max(0, int(seed_offset))
+
+
 class Drama3TTSClient:
     """对接 nkxx188/Drama3-Studio 本地服务（默认 http://127.0.0.1:8879）。"""
 
     supports_voice_design = True
     handles_silence_retry = True
+    supports_seed_offset = True
     max_multi_speaker_voices = 3
 
     def __init__(
@@ -137,6 +147,7 @@ class Drama3TTSClient:
         style: str = "",
         voice_prompt: str = "",
         model: str | None = None,
+        seed_offset: int = 0,
     ) -> bytes:
         clean_text = (text or "").strip()
         if not clean_text:
@@ -145,6 +156,7 @@ class Drama3TTSClient:
         async with self._client() as client:
             model_dir = await self._ensure_ready_model(client)
             binding = await self._resolve_binding(client, voice_id)
+            seed = _stable_voice_seed(voice_id or voice_prompt, seed_offset)
 
             if binding is not None:
                 payload: dict[str, Any] = {
@@ -152,6 +164,7 @@ class Drama3TTSClient:
                     "text": clean_text,
                     "direction": (style or "").strip(),
                     "model": model_dir,
+                    "seed": seed,
                     "automatic_length": True,
                     "silence_retry": True,
                     "voice_bindings": [binding],
@@ -163,6 +176,7 @@ class Drama3TTSClient:
                     "text": clean_text,
                     "direction": (style or "").strip(),
                     "model": model_dir,
+                    "seed": seed,
                     "automatic_length": True,
                     "silence_retry": True,
                 }
@@ -172,6 +186,7 @@ class Drama3TTSClient:
                     "text": clean_text,
                     "direction": (style or "").strip(),
                     "model": model_dir,
+                    "seed": seed,
                     "automatic_length": True,
                     "silence_retry": True,
                 }

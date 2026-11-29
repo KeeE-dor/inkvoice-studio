@@ -120,7 +120,8 @@ def merge_consecutive_speaker_lines(
             cur.get("character_id") == nxt.get("character_id")
             and cur.get("speaker_name") == nxt.get("speaker_name")
         )
-        same_style = (cur.get("style") or "") == (nxt.get("style") or "")
+        is_narrator = (cur.get("speaker_name") or "").strip() == "旁白"
+        same_style = is_narrator or ((cur.get("style") or "") == (nxt.get("style") or ""))
         combined_len = len(cur.get("tts_text") or "") + len(nxt.get("tts_text") or "") + 1
 
         if same_speaker and same_style and combined_len <= max_chars:
@@ -128,6 +129,8 @@ def merge_consecutive_speaker_lines(
             cur["source_text"] = f"{cur.get('source_text', '')}{nxt.get('source_text', '')}"
             cur["tts_text"] = f"{cur.get('tts_text', '')}{sep}{nxt.get('tts_text', '')}".strip()
             cur["pause_after_ms"] = int(nxt.get("pause_after_ms") or 300)
+            if is_narrator:
+                cur["style"] = ""
             if not cur.get("emotion_zh") and nxt.get("emotion_zh"):
                 cur["emotion_zh"] = nxt["emotion_zh"]
             if nxt.get("qc_warning") and not cur.get("qc_warning"):

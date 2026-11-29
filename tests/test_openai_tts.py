@@ -590,6 +590,26 @@ def test_group_lines_for_same_speaker_respects_contiguity_and_limits():
         ["l6"],
     ]
 
+    # 连续旁白即使 style 不同也应合并，保证整段旁白声线连贯
+    narr_lines = [
+        {"id": "n1", "chapter_id": "ch1", "line_index": 1, "speaker_name": "旁白", "voice_id": "v1", "style": "calm", "tts_text": "夜色渐深。"},
+        {"id": "n2", "chapter_id": "ch1", "line_index": 2, "speaker_name": "旁白", "voice_id": "v1", "style": "tense", "tts_text": "风吹过窗棂。"},
+    ]
+    narr_groups = group_lines_for_same_speaker(narr_lines, max_chars=160, max_lines=4)
+    assert [[x["id"] for x in g] for g in narr_groups] == [["n1", "n2"]]
+
+
+def test_drama3_stable_voice_seed():
+    from inkvoice.tts.drama3_tts import _stable_voice_seed
+
+    s1 = _stable_voice_seed("voice_a")
+    s2 = _stable_voice_seed("voice_a")
+    s3 = _stable_voice_seed("voice_a", seed_offset=1)
+    s4 = _stable_voice_seed("voice_b")
+    assert s1 == s2
+    assert s3 == s1 + 1
+    assert s1 != s4
+
 
 @pytest.mark.asyncio
 async def test_drama3_skips_redundant_silence_retry(monkeypatch):
