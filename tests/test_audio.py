@@ -177,3 +177,22 @@ def test_per_line_loudness_normalization_equalizes_quiet_and_loud_voices(tmp_pat
     s_q.frombytes(q_pcm)
     assert s_q[0] == 0
     assert s_q[-1] == 0
+
+
+def test_scene_break_pause_preserved_and_concat_wav():
+    from inkvoice.audio.processor import compute_contextual_pause_ms, concat_wav_bytes
+
+    pause = compute_contextual_pause_ms(
+        None,
+        {"speaker_name": "旁白", "pause_after_ms": 1200},
+        {"speaker_name": "旁白"},
+    )
+    assert pause == 1200
+
+    w1 = _make_sine_wav_bytes(duration_ms=300)
+    w2 = _make_sine_wav_bytes(duration_ms=300)
+    merged = concat_wav_bytes([w1, w2], pause_ms=100)
+    assert merged[:4] == b"RIFF"
+    with wave.open(io.BytesIO(merged), "rb") as wf:
+        dur_ms = int((wf.getnframes() / wf.getframerate()) * 1000)
+    assert dur_ms >= 650

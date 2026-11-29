@@ -308,6 +308,25 @@ async def direct_chapters(
                 )
 
         chapter_lines = merge_consecutive_speaker_lines(chapter_lines, max_chars=400)
+        title_clean = (ch.get("title") or "").strip()
+        if (
+            chapter_lines
+            and title_clean
+            and title_clean not in (chapter_lines[0].get("source_text") or "")[: len(title_clean) + 6]
+        ):
+            chapter_lines.insert(
+                0,
+                {
+                    "speaker_name": "旁白",
+                    "character_id": narrator_char["id"] if narrator_char else None,
+                    "source_text": title_clean,
+                    "tts_text": title_clean,
+                    "emotion_zh": "章节标题",
+                    "style": "",
+                    "pause_after_ms": 950,
+                    "qc_warning": "",
+                },
+            )
         saved_lines = db.replace_chapter_lines(ch["id"], project_id, chapter_lines)
         db.update_chapter(ch["id"], script_status="done", synth_status="pending")
         total_lines_created += len(saved_lines)

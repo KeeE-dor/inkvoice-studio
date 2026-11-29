@@ -611,6 +611,24 @@ def test_drama3_stable_voice_seed():
     assert s1 != s4
 
 
+def test_chinese_tts_normalization_and_long_text_split():
+    from inkvoice.tts.text_norm import normalize_tts_for_speech, split_long_tts_text
+
+    src = "2026年第128章，甲VS乙胜率35.5%，<short pause> 共1000人。"
+    norm = normalize_tts_for_speech(src)
+    assert "二零二六年" in norm
+    assert "第一百二十八章" in norm
+    assert "甲对阵乙" in norm
+    assert "百分之三十五点五" in norm
+    assert "一千人" in norm
+    assert "<short pause>" in norm
+
+    long_txt = "第一句很长的描写，包含很多细节。" * 15
+    segs = split_long_tts_text(long_txt, max_chars=90)
+    assert len(segs) >= 3
+    assert all(len(s) <= 90 for s in segs)
+
+
 @pytest.mark.asyncio
 async def test_drama3_skips_redundant_silence_retry(monkeypatch):
     from inkvoice.tts.drama3_tts import Drama3TTSClient

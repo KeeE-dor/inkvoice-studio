@@ -231,13 +231,15 @@ def _heuristic_match_voice(
     pool: list[str],
     used: set[str],
     hints: dict[str, str] | None = None,
+    avoid_voices: set[str] | None = None,
 ) -> str:
     gender = (ch.get("gender") or "neutral").lower()
     age = (ch.get("age_group") or "adult").lower()
     role = (ch.get("role_tier") or "supporting").lower()
     hints = hints or {}
+    avoid = avoid_voices or set()
 
-    def _score(vid: str) -> tuple[int, int, int]:
+    def _score(vid: str) -> tuple[int, int, int, int]:
         hint = hints.get(vid, "")
         combined = f"{vid} {hint}"
         v_gender = _infer_voice_gender(vid, hint)
@@ -265,7 +267,7 @@ def _heuristic_match_voice(
             score += 4
         elif age in ("adult", "middle") and ("中年" in combined or "青年" in combined):
             score += 4
-        return (gender_rank, 1 if vid not in used else 0, score)
+        return (gender_rank, 1 if vid not in used else 0, 1 if vid not in avoid else 0, score)
 
     best = max(pool, key=_score)
     used.add(best)
@@ -441,9 +443,25 @@ async def auto_assign_voices(project_id: str, only_unassigned: bool = False) -> 
             pass
 
     used: set[str] = already_used | set(assignments.values())
+    major_voices: set[str] = {
+        (c.get("voice_id") or "").strip()
+        for c in chars
+        if c.get("role_tier") in ("narrator", "major") and (c.get("voice_id") or "").strip()
+    } | {
+        assignments[c["id"]]
+        for c in target_chars
+        if c.get("role_tier") in ("narrator", "major") and c["id"] in assignments
+    }
+    tier_order = {"narrator": 0, "major": 1, "supporting": 2, "minor": 3}
+    ordered_targets = sorted(target_chars, key=lambda c: tier_order.get(c.get("role_tier", "supporting"), 2))
+
     updated = 0
-    for c in target_chars:
-        vid = assignments.get(c["id"]) or _heuristic_match_voice(c, pool, used, hints)
+    for c in ordered_targets:
+        role = c.get("role_tier", "supporting")
+        avoid = major_voices if role in ("supporting", "minor") else None
+        vid = assignments.get(c["id"]) or _heuristic_match_voice(c, pool, used, hints, avoid_voices=avoid)
+        if role in ("narrator", "major"):
+            major_voices.add(vid)
         db.update_character(c["id"], voice_id=vid, voice_source="prebuilt")
         updated += 1
 

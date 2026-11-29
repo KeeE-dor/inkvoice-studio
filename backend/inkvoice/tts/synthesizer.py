@@ -14,8 +14,9 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from inkvoice import db
-from inkvoice.audio.processor import normalize_wav_bytes
+from inkvoice.audio.processor import concat_wav_bytes, normalize_wav_bytes
 from inkvoice.tts.factory import build_tts_client_from_settings
+from inkvoice.tts.text_norm import normalize_tts_for_speech, split_long_tts_text
 
 logger = logging.getLogger("inkvoice.tts")
 
@@ -84,12 +85,26 @@ async def synthesize_single_line(line_id: str) -> dict[str, Any]:
     out_path = p_dir / "audio" / line["chapter_id"] / f"{line['id']}.wav"
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    wav_bytes = await client.synthesize_line(
-        text=line["tts_text"],
-        voice_id=voice_id,
-        style=line.get("style", ""),
-        voice_prompt=line.get("voice_prompt", ""),
-    )
+    spoken_text = normalize_tts_for_speech(line["tts_text"])
+    chunks = split_long_tts_text(spoken_text, max_chars=180)
+    if len(chunks) <= 1:
+        wav_bytes = await client.synthesize_line(
+            text=spoken_text,
+            voice_id=voice_id,
+            style=line.get("style", ""),
+            voice_prompt=line.get("voice_prompt", ""),
+        )
+    else:
+        part_wavs = [
+            await client.synthesize_line(
+                text=seg,
+                voice_id=voice_id,
+                style=line.get("style", ""),
+                voice_prompt=line.get("voice_prompt", ""),
+            )
+            for seg in chunks
+        ]
+        wav_bytes = concat_wav_bytes(part_wavs, pause_ms=120)
     duration_ms, warning = check_audio_qc(wav_bytes, line["tts_text"])
     wav_bytes = normalize_wav_bytes(wav_bytes)
     out_path.write_bytes(wav_bytes)
@@ -360,15 +375,25 @@ async def synthesize_project_chapters(
         voice_prompt: str,
         seed_offset: int = 0,
     ) -> bytes:
-        kwargs: dict[str, Any] = {
-            "text": text,
-            "voice_id": voice_id,
-            "style": style,
-            "voice_prompt": voice_prompt,
-        }
-        if seed_offset and getattr(client, "supports_seed_offset", False):
-            kwargs["seed_offset"] = seed_offset
-        return await client.synthesize_line(**kwargs)
+        spoken = normalize_tts_for_speech(text)
+        max_seg_chars = 180 if provider == "drama3" else 350
+        segments = split_long_tts_text(spoken, max_chars=max_seg_chars)
+
+        async def _invoke(seg_text: str) -> bytes:
+            kwargs: dict[str, Any] = {
+                "text": seg_text,
+                "voice_id": voice_id,
+                "style": style,
+                "voice_prompt": voice_prompt,
+            }
+            if seed_offset and getattr(client, "supports_seed_offset", False):
+                kwargs["seed_offset"] = seed_offset
+            return await client.synthesize_line(**kwargs)
+
+        if len(segments) <= 1:
+            return await _invoke(spoken)
+        part_wavs = [await _invoke(seg) for seg in segments]
+        return concat_wav_bytes(part_wavs, pause_ms=120)
 
     async def synth_single_locked(ln: dict[str, Any]) -> None:
         nonlocal completed, warnings_cnt, errors_cnt
@@ -482,7 +507,10 @@ async def synthesize_project_chapters(
 
         voice_to_label = {vid: f"S{idx + 1}" for idx, vid in enumerate(distinct_voices)}
         speaker_voices = {f"S{idx + 1}": vid for idx, vid in enumerate(distinct_voices)}
-        turns = [(voice_to_label[(ln.get("voice_id") or "Charon").strip()], ln["tts_text"]) for ln in batch]
+        turns = [
+            (voice_to_label[(ln.get("voice_id") or "Charon").strip()], normalize_tts_for_speech(ln["tts_text"]))
+            for ln in batch
+        ]
         combined_text = " ".join((ln.get("tts_text") or "").strip() for ln in batch)
 
         fallback_needed = False

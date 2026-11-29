@@ -319,6 +319,17 @@ def test_auto_assign_voices_endpoint(tmp_path: Path):
         assert by_id3[c_narr["id"]] == "custom_design_01"
         assert by_id3[c_new["id"]] == "真人_女_少年_02"
 
+        # 龙套在发生音色复用时，应避开主角已占用的音色，优先复用其他配角/龙套音色
+        from inkvoice.routers.cast import _heuristic_match_voice
+
+        chosen = _heuristic_match_voice(
+            {"role_tier": "minor", "gender": "male", "age_group": "adult"},
+            ["真人_男_主角", "真人_男_路人甲"],
+            used={"真人_男_主角", "真人_男_路人甲"},
+            avoid_voices={"真人_男_主角"},
+        )
+        assert chosen == "真人_男_路人甲"
+
 
 def test_one_click_generate_end_to_end(tmp_path: Path, monkeypatch):
     import time

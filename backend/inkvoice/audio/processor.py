@@ -191,6 +191,8 @@ def compute_contextual_pause_ms(
     base = int(cur_line.get("pause_after_ms") or 320)
     if next_line is None:
         return max(base, 650)
+    if base >= 900:
+        return min(base, 1500)
 
     cur_spk = cur_line.get("speaker_name", "")
     next_spk = next_line.get("speaker_name", "")
@@ -199,6 +201,55 @@ def compute_contextual_pause_ms(
     if cur_spk == "旁白" or next_spk == "旁白":
         return max(260, min(base, 550))
     return max(220, min(base, 480))
+
+
+def concat_wav_bytes(chunks: list[bytes], *, pause_ms: int = 120) -> bytes:
+    """将多段 16-bit WAV 音频平滑拼接为单个 WAV（用于超长句拆句合成后回拼）。"""
+    valid = [c for c in chunks if c]
+    if not valid:
+        return b""
+    if len(valid) == 1:
+        return valid[0]
+
+    target_rate = TARGET_SAMPLE_RATE
+    pcm_parts: list[bytes] = []
+    for c in valid:
+        try:
+            with wave.open(io.BytesIO(c), "rb") as wf:
+                rate = wf.getframerate()
+                ch = wf.getnchannels()
+                sw = wf.getsampwidth()
+                pcm = wf.readframes(wf.getnframes())
+        except Exception:
+            continue
+        if sw != 2 or not pcm:
+            continue
+        samples = array.array("h")
+        samples.frombytes(pcm)
+        if ch > 1:
+            mono = array.array("h")
+            for i in range(0, len(samples), ch):
+                mono.append(int(sum(samples[i : i + ch]) / ch))
+            samples = mono
+        if rate != target_rate:
+            samples = _resample_pcm_mono16(samples, rate, target_rate)
+        samples = apply_edge_fade(samples, sample_rate=target_rate, fade_ms=10)
+        pcm_parts.append(samples.tobytes())
+
+    if not pcm_parts:
+        return valid[0]
+
+    sil = _silence_bytes(pause_ms, target_rate)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as out_wf:
+        out_wf.setnchannels(1)
+        out_wf.setsampwidth(2)
+        out_wf.setframerate(target_rate)
+        for idx, part in enumerate(pcm_parts):
+            if idx > 0 and sil:
+                out_wf.writeframes(sil)
+            out_wf.writeframes(part)
+    return buf.getvalue()
 
 
 def assemble_chapter_wav(
