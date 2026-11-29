@@ -170,3 +170,10 @@ def test_per_line_loudness_normalization_equalizes_quiet_and_loud_voices(tmp_pat
     assert abs(q_trim_rms - l_trim_rms) / max(q_trim_rms, l_trim_rms) < 0.15
     assert q_trim_peak <= 31000
     assert l_trim_peak <= 31000
+
+    # 首尾 15ms 淡入淡出应使首采样与尾采样平滑归零，避免拼接爆音
+    import array as _arr
+    s_q = _arr.array("h")
+    s_q.frombytes(q_pcm)
+    assert s_q[0] == 0
+    assert s_q[-1] == 0

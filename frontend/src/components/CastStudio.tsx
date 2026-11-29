@@ -492,6 +492,11 @@ export const CastStudio: React.FC<Props> = ({
                     <div className="rounded-lg bg-stone-50 px-3 py-2 text-xs text-stone-600">
                       {ch.personality && <span>性格：{ch.personality}</span>}
                       {ch.vocal_clues && <span className="ml-2 text-amber-700">声线线索：{ch.vocal_clues}</span>}
+                      {ch.role_tier === 'narrator' && (
+                        <div className="mt-1 text-[11px] text-amber-700">
+                          长篇旁白建议点击下方「AI 捏定制音色」生成专属平稳说书人声线，跨句听感最连贯。
+                        </div>
+                      )}
                     </div>
                   )}
 

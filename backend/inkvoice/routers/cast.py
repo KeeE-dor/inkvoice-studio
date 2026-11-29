@@ -252,8 +252,13 @@ def _heuristic_match_voice(
             gender_rank = 1
 
         score = 0
-        if role == "narrator" and ("中年" in combined or "标准_" in combined):
-            score += 5
+        if role == "narrator":
+            if any(k in combined for k in ("沉稳", "稳重", "温和", "磁性", "标准_", "理性", "冷静", "讲述", "说书")):
+                score += 8
+            if any(k in combined for k in ("中年", "青年")):
+                score += 4
+            if any(k in combined for k in ("元气", "俏皮", "傲娇", "狂气", "戏谑", "稚嫩", "幼女", "童声", "邦布", "机械", "狂躁", "凶狠")):
+                score -= 12
         if age == "elder" and ("老年" in combined or "老头" in combined or "老太" in combined):
             score += 4
         elif age in ("teen", "child") and ("少年" in combined or "少女" in combined or "正太" in combined):
@@ -411,7 +416,7 @@ async def auto_assign_voices(project_id: str, only_unassigned: bool = False) -> 
             sys_prompt = (
                 "你是有声书专业配音选角导演。请为每个小说角色从给定的可用音色 ID 列表中挑选最贴合的一个音色。\n"
                 "要求：\n"
-                "1. 严格匹配性别与年龄段（旁白优先选沉稳男/女声或标准普通话声线；主角和重要配角尽量不要撞音色）。\n"
+                "1. 严格匹配性别与年龄段；旁白（narrator）务必优先挑选语速平稳、情绪中性的沉稳朗读型声线，避免挑选元气、傲娇、狂躁或机械等极端角色音色；主角和重要配角尽量不要撞音色。\n"
                 "2. 只能使用列表里存在的精确音色 ID（不要自己编造，不要带括号说明）。\n"
                 '3. 仅返回 JSON 对象：{"assignments": {"角色id": "音色ID", ...}}'
             )

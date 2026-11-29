@@ -101,6 +101,25 @@ def normalize_wav_bytes(
     return buf.getvalue()
 
 
+def apply_edge_fade(
+    samples: array.array,
+    *,
+    sample_rate: int = TARGET_SAMPLE_RATE,
+    fade_ms: int = 15,
+) -> array.array:
+    """在音频首尾施加极短淡入淡出，消除拼接边界的零点跳变咔哒声。"""
+    n = len(samples)
+    fade_len = min(n // 4, int(sample_rate * max(0, fade_ms) / 1000))
+    if fade_len <= 1:
+        return samples
+    out = array.array("h", samples)
+    for i in range(fade_len):
+        gain = i / fade_len
+        out[i] = int(round(out[i] * gain))
+        out[n - 1 - i] = int(round(out[n - 1 - i] * gain))
+    return out
+
+
 def load_and_trim_wav(
     wav_path: Path,
     *,
@@ -151,6 +170,7 @@ def load_and_trim_wav(
     trimmed = samples[trim_start:trim_end]
     if normalize_loudness:
         trimmed = normalize_pcm_rms(trimmed, silence_threshold=silence_threshold)
+    trimmed = apply_edge_fade(trimmed, sample_rate=target_rate, fade_ms=15)
     duration_ms = int((len(trimmed) / target_rate) * 1000)
     return trimmed.tobytes(), duration_ms
 
