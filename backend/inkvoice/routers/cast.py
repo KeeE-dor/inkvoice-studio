@@ -398,7 +398,8 @@ async def auto_assign_voices(project_id: str) -> dict:
                 + "\n\n需要配音的角色列表：\n"
                 + json.dumps(char_payload, ensure_ascii=False)
             )
-            data = await llm.chat_json(sys_prompt, user_prompt, temperature=0.2, max_tokens=4096)
+            assign_max_tokens = max(8192, int(cfg.get("llm_max_tokens", "16384") or "16384"))
+            data = await llm.chat_json(sys_prompt, user_prompt, temperature=0.2, max_tokens=assign_max_tokens)
             raw_map = data.get("assignments") if isinstance(data, dict) else None
             if isinstance(raw_map, dict):
                 for cid, vid in raw_map.items():

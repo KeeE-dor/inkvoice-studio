@@ -30,13 +30,7 @@ RETRIABLE_400_HINTS = (
 TRAILING_COMMA_RE = re.compile(r",(\s*[}\]])")
 
 
-def _salvage_truncated_array_object(text: str) -> dict[str, Any] | None:
-    """当大模型因 max_tokens 截断未闭合 ]} 时，抢救其中所有已经完整的 JSON 子对象。"""
-    key_match = re.search(r'"(lines|chapters|characters)"\s*:\s*\[', text)
-    if not key_match:
-        return None
-    key_name = key_match.group(1)
-    arr_pos = key_match.end() - 1
+def _extract_complete_objects_from_array(text: str, arr_pos: int) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     in_str = False
     escape = False
@@ -74,9 +68,33 @@ def _salvage_truncated_array_object(text: str) -> dict[str, Any] | None:
                     obj_start = -1
         elif ch == "]" and depth == 0:
             break
+    return items
 
-    if items:
-        return {key_name: items}
+
+def _salvage_truncated_array_object(text: str) -> dict[str, Any] | list[dict[str, Any]] | None:
+    """当大模型因 max_tokens 截断未闭合 ]} 或 }} 时，抢救其中所有已经完整的 JSON 子对象或键值映射。"""
+    key_match = re.search(r'"(lines|chapters|characters)"\s*:\s*\[', text)
+    if key_match:
+        key_name = key_match.group(1)
+        items = _extract_complete_objects_from_array(text, key_match.end() - 1)
+        if items:
+            return {key_name: items}
+
+    # 抢救顶层直接返回截断数组 `[ { ... }, { ...`
+    arr_pos = text.find("[")
+    if arr_pos != -1:
+        items = _extract_complete_objects_from_array(text, arr_pos)
+        if items:
+            return items
+
+    # 抢救截断的 `"assignments": { "chr_xxx": "voice_id", ...`
+    assign_match = re.search(r'"assignments"\s*:\s*\{', text)
+    if assign_match:
+        body = text[assign_match.end() :]
+        pairs = dict(re.findall(r'"([^"\\]+)"\s*:\s*"([^"\\]+)"', body))
+        if pairs:
+            return {"assignments": pairs}
+
     return None
 
 
@@ -93,15 +111,14 @@ def extract_json_payload(raw_text: str) -> Any:
         except json.JSONDecodeError:
             pass
 
-    # 尝试定位最外层 { ... } 或 [ ... ]
+    # 尝试定位最外层 { ... } 或 [ ... ]（仅取先出现的最外层容器，避免把截断数组里的第一个对象误当整包解析）
     obj_start = cleaned.find("{")
     arr_start = cleaned.find("[")
     candidates: list[tuple[int, str, str]] = []
-    if obj_start != -1:
+    if obj_start != -1 and (arr_start == -1 or obj_start < arr_start):
         candidates.append((obj_start, "{", "}"))
-    if arr_start != -1:
+    elif arr_start != -1:
         candidates.append((arr_start, "[", "]"))
-    candidates.sort(key=lambda x: x[0])
 
     for start, _open_ch, close_ch in candidates:
         end = cleaned.rfind(close_ch)

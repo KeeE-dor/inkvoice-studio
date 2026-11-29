@@ -43,6 +43,24 @@ def test_extract_json_payload_salvages_truncated_lines():
     {"speaker": "苏晴", "source_text": "还没有闭合"""
     parsed = extract_json_payload(truncated)
     assert len(parsed["lines"]) == 2
+
+    # 顶层数组被截断时也能抢救完整对象
+    top_arr = """[
+  {"speaker": "旁白", "source_text": "第一句。", "tts_text": "第一句。"},
+  {"speaker": "林风", "source_text": "还没写完"""
+    parsed_arr = extract_json_payload(top_arr)
+    assert isinstance(parsed_arr, list)
+    assert len(parsed_arr) == 1
+    assert parsed_arr[0]["speaker"] == "旁白"
+
+    # assignments 对象被截断时也能抢救已完整的键值对
+    trunc_assign = """{
+  "assignments": {
+    "chr_1": "voice_a",
+    "chr_2": "voice_b",
+    "chr_3": "voice_trunc"""
+    parsed_assign = extract_json_payload(trunc_assign)
+    assert parsed_assign == {"assignments": {"chr_1": "voice_a", "chr_2": "voice_b"}}
     assert parsed["lines"][1]["speaker"] == "林风"
 
 

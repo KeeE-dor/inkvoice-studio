@@ -244,7 +244,11 @@ async def direct_chapters(
                     + f"\n\n【警告】上次输出仅覆盖了约 {int(coverage*100)}% 原文，请务必逐句覆盖全部正文，不可省略或概括！"
                 )
                 retry_resp = await llm.chat_json(PASS_B1_SYSTEM, retry_prompt, temperature=0.1, max_tokens=max_tokens)
-                retry_lines = retry_resp.get("lines") if isinstance(retry_resp, dict) else []
+                retry_lines = (
+                    retry_resp.get("lines")
+                    if isinstance(retry_resp, dict)
+                    else (retry_resp if isinstance(retry_resp, list) else [])
+                )
                 if isinstance(retry_lines, list) and check_verbatim_coverage(chunk, retry_lines) > coverage:
                     chunk_lines = retry_lines
                     coverage = check_verbatim_coverage(chunk, chunk_lines)
@@ -257,7 +261,11 @@ async def direct_chapters(
                         temperature=0.1,
                         max_tokens=max_tokens,
                     )
-                    rev_lines = reviewed.get("lines") if isinstance(reviewed, dict) else None
+                    rev_lines = (
+                        reviewed.get("lines")
+                        if isinstance(reviewed, dict)
+                        else (reviewed if isinstance(reviewed, list) else None)
+                    )
                     if isinstance(rev_lines, list) and rev_lines and check_verbatim_coverage(chunk, rev_lines) >= coverage * 0.9:
                         chunk_lines = rev_lines
                 except Exception:
