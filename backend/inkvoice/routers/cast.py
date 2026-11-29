@@ -359,16 +359,21 @@ async def auto_assign_voices(project_id: str, only_unassigned: bool = False) -> 
 
     chars_by_id = {c["id"]: c for c in chars}
     pool_set = set(pool)
+    placeholder_ids = {v["id"] for v in PREBUILT_VOICES} | {v["id"] for v in OPENAI_STANDARD_VOICES}
     already_used: set[str] = set()
     if only_unassigned:
         target_chars: list[dict] = []
         for c in chars:
             cur_vid = (c.get("voice_id") or "").strip()
-            is_custom = c.get("voice_source") == "voice_design" and bool(cur_vid)
+            is_real_custom = (
+                c.get("voice_source") == "voice_design"
+                and bool(cur_vid)
+                and (cur_vid not in placeholder_ids or cur_vid in pool_set)
+            )
             is_valid_pool = cur_vid in pool_set and _is_gender_compatible(
                 c.get("gender", "neutral"), cur_vid, hints.get(cur_vid, "")
             )
-            if is_custom or is_valid_pool:
+            if is_real_custom or is_valid_pool:
                 already_used.add(cur_vid)
             else:
                 target_chars.append(c)

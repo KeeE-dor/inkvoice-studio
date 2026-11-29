@@ -304,12 +304,13 @@ def test_auto_assign_voices_endpoint(tmp_path: Path):
         assert "男" in by_id2[c_soldier1["id"]]
         assert "男" in by_id2[c_soldier2["id"]]
 
-        # only_unassigned=true 应保留已有有效音色和定制音色，只给新增角色分配
+        # only_unassigned=true 应保留真实定制音色与有效音色，但会替换掉分析阶段留下的占位 prebuilt 音色（如 Puck）
         db.update_character(c_narr["id"], voice_id="custom_design_01", voice_source="voice_design")
         c_new = client.post(
             f"/api/projects/{pid}/characters",
             json={"canonical_name": "新配角", "role_tier": "supporting", "gender": "female", "age_group": "teen"},
         ).json()["character"]
+        db.update_character(c_new["id"], voice_id="Puck", voice_source="voice_design")
         r3 = client.post(f"/api/projects/{pid}/auto-assign-voices?only_unassigned=true")
         assert r3.status_code == 200
         assert r3.json()["updated"] == 1
