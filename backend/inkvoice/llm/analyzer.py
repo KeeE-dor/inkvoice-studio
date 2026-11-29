@@ -162,6 +162,21 @@ async def analyze_project(
         else:
             pending_chapters.append(ch)
 
+    if not pending_chapters and not force:
+        existing_chars = db.list_characters(project_id)
+        if existing_chars:
+            await _emit(
+                progress_cb,
+                total_steps,
+                total_steps,
+                f"所选章节均已分析完成，保留现有 {len(existing_chars)} 个角色。",
+            )
+            return {
+                "chapters_analyzed": 0,
+                "characters_count": len(existing_chars),
+                "skipped": True,
+            }
+
     batches = _pack_chapters_into_batches(pending_chapters, analyze_chunk_chars)
 
     async def analyze_solo(ch: dict[str, Any]) -> None:

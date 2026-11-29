@@ -403,3 +403,52 @@ def test_batch_delete_lines(tmp_path: Path):
         left = client.get(f"/api/chapters/{cid}/lines").json()["lines"]
         assert [x["id"] for x in left] == [l3]
 
+
+def test_bugfixes_preserve_voice_and_invalidate_shared_audio(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("INKVOICE_DATA_DIR", str(tmp_path / "data"))
+    db.init_db()
+
+    with TestClient(app) as client:
+        pid = client.post("/api/projects", json={"title": "回归测试"}).json()["project"]["id"]
+        up = client.post(
+            f"/api/projects/{pid}/files",
+            files=[("files", ("c1.txt", "第一章\n内容。\n".encode("utf-8"), "text/plain"))],
+        ).json()
+        cid = up["chapters"][0]["id"]
+
+        # 1. upsert_character 不覆盖已有有效音色与定制来源
+        ch = db.upsert_character(pid, "林风", voice_id="d3_voice_1", voice_source="prebuilt")
+        ch_after = db.upsert_character(pid, "林风", voice_id="Puck", voice_source="voice_design")
+        assert ch_after["voice_id"] == "d3_voice_1"
+        assert ch_after["voice_source"] == "prebuilt"
+
+        # 2. 修改或删除共享合并音频的其中一句，应同步将同组关联句重置为 pending
+        l1 = client.post(
+            f"/api/chapters/{cid}/lines",
+            json={"speaker_name": "林风", "character_id": ch["id"], "source_text": "第一句", "tts_text": "第一句"},
+        ).json()["line"]["id"]
+        l2 = client.post(
+            f"/api/chapters/{cid}/lines",
+            json={"speaker_name": "林风", "character_id": ch["id"], "source_text": "第二句", "tts_text": "第二句"},
+        ).json()["line"]["id"]
+        shared = str(tmp_path / "shared.wav")
+        db.update_script_line(l1, audio_path=shared, duration_ms=1000, synth_status="done")
+        db.update_script_line(l2, audio_path=shared, duration_ms=0, synth_status="done")
+
+        r_upd = client.put(f"/api/lines/{l2}", json={"tts_text": "第二句改了"})
+        assert r_upd.status_code == 200
+        lines_now = {x["id"]: x for x in client.get(f"/api/chapters/{cid}/lines").json()["lines"]}
+        assert lines_now[l1]["synth_status"] == "pending"
+        assert lines_now[l1]["audio_path"] == ""
+        assert lines_now[l2]["synth_status"] == "pending"
+        assert lines_now[l2]["audio_path"] == ""
+
+        # 3. 角色更换音色后，其已合成台词应自动标为 pending
+        db.update_script_line(l1, audio_path=shared, duration_ms=1000, synth_status="done")
+        r_ch = client.put(f"/api/characters/{ch['id']}", json={"voice_id": "d3_voice_2"})
+        assert r_ch.status_code == 200
+        l1_after = db.get_script_line(l1)
+        assert l1_after is not None
+        assert l1_after["synth_status"] == "pending"
+        assert l1_after["audio_path"] == ""
+

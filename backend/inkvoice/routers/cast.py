@@ -350,7 +350,7 @@ async def auto_assign_voices(project_id: str, only_unassigned: bool = False) -> 
                     if not fn:
                         continue
                     stem = fn.rsplit(".", 1)[0]
-                    src = (row.get("来源") or "").strip()
+                    src = (row.get("来源") or row.get("来源/分类标签") or "").strip()
                     role_feat = (row.get("角色/特征") or "").strip()
                     label = f"{src}/{role_feat}".strip("/")
                     hints.setdefault(stem, label)

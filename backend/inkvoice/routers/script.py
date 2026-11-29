@@ -88,9 +88,13 @@ def update_line(line_id: str, body: ScriptLineUpdate) -> dict:
     if "style" in updates:
         updates["style"] = sanitize_style(updates["style"])
 
-    # 如果改变了说话人、台词或表演读法，标记需重录
+    # 如果改变了说话人、台词或表演读法，标记需重录（并清理同组共享合并音频）
     needs_resynth = any(k in updates for k in ("character_id", "speaker_name", "tts_text", "style"))
-    if needs_resynth and existing.get("synth_status") == "done":
+    if needs_resynth and (existing.get("synth_status") == "done" or existing.get("audio_path")):
+        if existing.get("audio_path"):
+            db.invalidate_shared_audio_group(existing["chapter_id"], existing["audio_path"])
+        updates["audio_path"] = ""
+        updates["duration_ms"] = 0
         updates["synth_status"] = "pending"
         updates["qc_warning"] = ""
 
@@ -126,10 +130,14 @@ def split_line(line_id: str, body: SplitLineRequest) -> dict:
     if not left_txt or not right_txt:
         raise HTTPException(status_code=400, detail="拆分后两侧文本均不能为空")
 
+    if existing.get("audio_path"):
+        db.invalidate_shared_audio_group(existing["chapter_id"], existing["audio_path"])
     first = db.update_script_line(
         line_id,
         source_text=left_txt,
         tts_text=left_txt,
+        audio_path="",
+        duration_ms=0,
         synth_status="pending",
         qc_warning="",
     )
@@ -164,11 +172,16 @@ def merge_lines(body: MergeLinesRequest) -> dict:
 
     merged_src = "".join(x["source_text"] for x in valid)
     merged_tts = " ".join(x["tts_text"] for x in valid if x["tts_text"]).strip()
+    for x in valid:
+        if x.get("audio_path"):
+            db.invalidate_shared_audio_group(chapter_id, x["audio_path"])
     first = valid[0]
     updated = db.update_script_line(
         first["id"],
         source_text=merged_src,
         tts_text=merged_tts,
+        audio_path="",
+        duration_ms=0,
         synth_status="pending",
         qc_warning="",
     )

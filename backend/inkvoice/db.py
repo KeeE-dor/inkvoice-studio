@@ -509,13 +509,14 @@ def upsert_character(
     aliases_json = json.dumps(aliases or [], ensure_ascii=False)
     with get_conn() as conn:
         existing = conn.execute(
-            "SELECT id, voice_id, sample_audio_path FROM characters WHERE project_id = ? AND canonical_name = ?",
+            "SELECT id, voice_id, voice_source, sample_audio_path FROM characters WHERE project_id = ? AND canonical_name = ?",
             (project_id, canonical_name),
         ).fetchone()
         if existing:
             cid = existing["id"]
-            keep_voice_id = voice_id or existing["voice_id"]
-            keep_sample = sample_audio_path or existing["sample_audio_path"]
+            keep_voice_id = existing["voice_id"] or voice_id
+            keep_voice_source = existing["voice_source"] if existing["voice_id"] else voice_source
+            keep_sample = existing["sample_audio_path"] or sample_audio_path
             conn.execute(
                 """
                 UPDATE characters SET
@@ -527,7 +528,7 @@ def upsert_character(
                 (
                     aliases_json, role_tier, gender, age_group,
                     personality, vocal_clues, voice_prompt, voice_description_zh,
-                    voice_source, keep_voice_id, keep_sample, line_count, cid,
+                    keep_voice_source, keep_voice_id, keep_sample, line_count, cid,
                 ),
             )
         else:
@@ -552,7 +553,26 @@ def upsert_character(
     return get_character(cid)  # type: ignore[return-value]
 
 
+def invalidate_shared_audio_group(chapter_id: str, audio_path: str) -> int:
+    """将同章内共享同一份合并音频文件的所有台词重置为 pending，避免修改/删除其中一句导致旧音频残留。"""
+    if not chapter_id or not audio_path:
+        return 0
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            UPDATE script_lines
+            SET audio_path = '', duration_ms = 0, synth_status = 'pending', qc_warning = ''
+            WHERE chapter_id = ? AND audio_path = ?
+            """,
+            (chapter_id, audio_path),
+        )
+        return int(cur.rowcount or 0)
+
+
 def update_character(character_id: str, **fields: Any) -> dict[str, Any] | None:
+    old_char = get_character(character_id)
+    if not old_char:
+        return None
     updates: dict[str, Any] = {}
     if "aliases" in fields and fields["aliases"] is not None:
         updates["aliases_json"] = json.dumps(fields["aliases"], ensure_ascii=False)
@@ -565,9 +585,11 @@ def update_character(character_id: str, **fields: Any) -> dict[str, Any] | None:
         if k in fields and fields[k] is not None:
             updates[k] = fields[k]
     if not updates:
-        return get_character(character_id)
+        return old_char
     sets = ", ".join(f"{k} = ?" for k in updates)
     vals = list(updates.values()) + [character_id]
+    affected_chapters: set[str] = set()
+    voice_changed = "voice_id" in updates and updates["voice_id"] != old_char.get("voice_id")
     with get_conn() as conn:
         conn.execute(f"UPDATE characters SET {sets} WHERE id = ?", vals)
         if "canonical_name" in updates:
@@ -575,6 +597,32 @@ def update_character(character_id: str, **fields: Any) -> dict[str, Any] | None:
                 "UPDATE script_lines SET speaker_name = ? WHERE character_id = ?",
                 (updates["canonical_name"], character_id),
             )
+        if voice_changed:
+            rows = conn.execute(
+                "SELECT DISTINCT chapter_id, audio_path FROM script_lines WHERE character_id = ?",
+                (character_id,),
+            ).fetchall()
+            shared_pairs = [(r["chapter_id"], r["audio_path"]) for r in rows if r["audio_path"]]
+            affected_chapters = {r["chapter_id"] for r in rows}
+            conn.execute(
+                """
+                UPDATE script_lines
+                SET audio_path = '', duration_ms = 0, synth_status = 'pending', qc_warning = ''
+                WHERE character_id = ? AND (synth_status = 'done' OR audio_path != '')
+                """,
+                (character_id,),
+            )
+            for ch_id, ap in shared_pairs:
+                conn.execute(
+                    """
+                    UPDATE script_lines
+                    SET audio_path = '', duration_ms = 0, synth_status = 'pending', qc_warning = ''
+                    WHERE chapter_id = ? AND audio_path = ?
+                    """,
+                    (ch_id, ap),
+                )
+    for ch_id in affected_chapters:
+        refresh_chapter_synth_status(ch_id)
     return get_character(character_id)
 
 
@@ -726,7 +774,17 @@ def delete_script_line(line_id: str) -> bool:
     if not line:
         return False
     chapter_id = line["chapter_id"]
+    shared_audio = line.get("audio_path") or ""
     with get_conn() as conn:
+        if shared_audio:
+            conn.execute(
+                """
+                UPDATE script_lines
+                SET audio_path = '', duration_ms = 0, synth_status = 'pending', qc_warning = ''
+                WHERE chapter_id = ? AND audio_path = ? AND id != ?
+                """,
+                (chapter_id, shared_audio, line_id),
+            )
         cur = conn.execute("DELETE FROM script_lines WHERE id = ?", (line_id,))
         if cur.rowcount == 0:
             return False

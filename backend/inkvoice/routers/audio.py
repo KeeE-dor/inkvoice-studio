@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -17,6 +18,7 @@ from inkvoice.llm.director import direct_chapters
 from inkvoice.models import ExportRequest, SynthesizeRequest
 from inkvoice.tts.synthesizer import synthesize_project_chapters
 
+logger = logging.getLogger("inkvoice.audio")
 router = APIRouter(prefix="/api", tags=["audio"])
 
 
@@ -146,8 +148,9 @@ async def one_click_generate(project_id: str, body: OneClickRequest | None = Non
             await cb(150, 1000, "[1/4 分析选角] 正在为未分配角色智能匹配音色...")
             try:
                 await auto_assign_voices(project_id, only_unassigned=True)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("一键生成自动分配音色失败（将保留已有/默认音色继续）: %s", exc)
+                await cb(165, 1000, f"[1/4 分析选角] 自动分配音色跳过: {str(exc)[:100]}")
         if cancel.is_set():
             return {"cancelled": True}
 
@@ -225,7 +228,28 @@ async def one_click_generate(project_id: str, body: OneClickRequest | None = Non
                 await _emit_pipeline()
 
         await cb(180, 1000, "[2~3/4 编排合成并行] 正在启动剧本编排与语音合成流水线...")
-        await asyncio.gather(_director_producer(), _synth_consumer())
+        producer_task = asyncio.create_task(_director_producer())
+        consumer_task = asyncio.create_task(_synth_consumer())
+        try:
+            done_tasks, pending_tasks = await asyncio.wait(
+                {producer_task, consumer_task},
+                return_when=asyncio.FIRST_EXCEPTION,
+            )
+            for t in done_tasks:
+                if not t.cancelled() and t.exception() is not None:
+                    cancel.set()
+                    for p_t in pending_tasks:
+                        p_t.cancel()
+                    await asyncio.gather(*pending_tasks, return_exceptions=True)
+                    raise t.exception()  # type: ignore[misc]
+            if pending_tasks:
+                await asyncio.gather(*pending_tasks)
+        except asyncio.CancelledError:
+            cancel.set()
+            producer_task.cancel()
+            consumer_task.cancel()
+            await asyncio.gather(producer_task, consumer_task, return_exceptions=True)
+            raise
         if cancel.is_set():
             return {"cancelled": True}
 
