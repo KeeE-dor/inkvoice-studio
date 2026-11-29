@@ -160,6 +160,7 @@ async def synthesize_project_chapters(
     use_multi_speaker = (
         str(cfg.get("tts_multi_speaker", "true")).strip().lower() in ("1", "true", "yes", "on")
         and hasattr(client, "synthesize_multi_speaker")
+        and getattr(client, "supports_multi_speaker_batching", True)
     )
     all_chapters = db.list_chapters(project_id, include_raw=False)
     if chapter_ids:

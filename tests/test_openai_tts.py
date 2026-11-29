@@ -520,3 +520,50 @@ async def test_drama3_tts_client_end_to_end(tmp_path: Path, monkeypatch):
     assert vid == "custom_d3_1"
     assert d_audio[:4] == b"RIFF"
     assert seen_jobs[2]["mode"] == "design"
+    assert client.supports_multi_speaker_batching is False
+
+
+@pytest.mark.asyncio
+async def test_drama3_timeout_cancels_remote_job(monkeypatch):
+    from inkvoice.tts.drama3_tts import Drama3TTSClient
+
+    cancelled_urls: list[str] = []
+
+    class SlowAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def get(self, url: str):
+            req = httpx.Request("GET", f"http://127.0.0.1:8879{url}")
+            if url == "/api/instance":
+                return httpx.Response(200, request=req, json={"app": "drama3-studio"})
+            if url == "/api/model":
+                return httpx.Response(200, request=req, json={"selected_ready": True, "selected_directory": "checkpoints/drama-3"})
+            if url == "/api/voices":
+                return httpx.Response(200, request=req, json={"voices": [{"id": "narrator_1"}]})
+            if url == "/api/jobs/job_slow":
+                return httpx.Response(200, request=req, json={"status": "running"})
+            return httpx.Response(404, request=req)
+
+        async def post(self, url: str, json: dict | None = None, files=None, data=None):
+            req = httpx.Request("POST", f"http://127.0.0.1:8879{url}")
+            if url == "/api/jobs":
+                return httpx.Response(202, request=req, json={"id": "job_slow"})
+            if url.endswith("/cancel"):
+                cancelled_urls.append(url)
+                return httpx.Response(200, request=req, json={"ok": True})
+            return httpx.Response(404, request=req)
+
+    monkeypatch.setattr("inkvoice.tts.drama3_tts.httpx.AsyncClient", SlowAsyncClient)
+    client = Drama3TTSClient(base_url="http://127.0.0.1:8879", timeout=0.05)
+
+    with pytest.raises(RuntimeError, match="超时"):
+        await client.synthesize_line(text="测试超时取消。", voice_id="narrator_1")
+
+    assert cancelled_urls == ["/api/jobs/job_slow/cancel"]

@@ -37,6 +37,7 @@ class Drama3TTSClient:
     """对接 nkxx188/Drama3-Studio 本地服务（默认 http://127.0.0.1:8879）。"""
 
     supports_voice_design = True
+    supports_multi_speaker_batching = False
     max_multi_speaker_voices = 8
 
     def __init__(
@@ -180,8 +181,18 @@ class Drama3TTSClient:
                 raise RuntimeError(f"Drama 3 提交任务失败 HTTP {sub.status_code}: {sub.text[:250]}")
             job_id = sub.json()["id"]
             logger.info("Drama3 单句任务已提交 job=%s voice=%s chars=%d", job_id, voice_id, len(clean_text))
+            return await self._poll_job_wav(client, job_id)
 
-            deadline = time.monotonic() + self.timeout
+    async def _cancel_job_best_effort(self, client: httpx.AsyncClient, job_id: str) -> None:
+        try:
+            await client.post(f"/api/jobs/{job_id}/cancel")
+            logger.info("已通知 Drama3 取消超时/中断任务 job=%s", job_id)
+        except Exception:
+            pass
+
+    async def _poll_job_wav(self, client: httpx.AsyncClient, job_id: str) -> bytes:
+        deadline = time.monotonic() + self.timeout
+        try:
             while time.monotonic() < deadline:
                 await asyncio.sleep(0.5)
                 st_resp = await client.get(f"/api/jobs/{job_id}")
@@ -195,24 +206,11 @@ class Drama3TTSClient:
                     return await asyncio.to_thread(Path(out_path).read_bytes)
                 if status in ("failed", "error", "cancelled", "incomplete"):
                     raise RuntimeError(f"Drama 3 合成失败: {job.get('error') or status}")
+        except asyncio.CancelledError:
+            await self._cancel_job_best_effort(client, job_id)
+            raise
 
-            raise RuntimeError("Drama 3 合成超时。")
-
-    async def _poll_job_wav(self, client: httpx.AsyncClient, job_id: str) -> bytes:
-        deadline = time.monotonic() + self.timeout
-        while time.monotonic() < deadline:
-            await asyncio.sleep(0.5)
-            st_resp = await client.get(f"/api/jobs/{job_id}")
-            st_resp.raise_for_status()
-            job = st_resp.json()
-            status = job.get("status")
-            if status == "complete":
-                out_path = job.get("output") or (job.get("result") or {}).get("output")
-                if not out_path or not Path(out_path).is_file():
-                    raise RuntimeError("Drama 3 任务完成但未生成 WAV 文件。")
-                return await asyncio.to_thread(Path(out_path).read_bytes)
-            if status in ("failed", "error", "cancelled", "incomplete"):
-                raise RuntimeError(f"Drama 3 合成失败: {job.get('error') or status}")
+        await self._cancel_job_best_effort(client, job_id)
         raise RuntimeError("Drama 3 合成超时。")
 
     async def synthesize_multi_speaker(
