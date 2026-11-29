@@ -72,7 +72,12 @@ export const ScriptWorkbench: React.FC<Props> = ({
   const [batchDeleting, setBatchDeleting] = useState(false);
 
   useEffect(() => {
-    if (!selectedChapterId && chapters.length > 0) {
+    if (chapters.length === 0) {
+      if (selectedChapterId) setSelectedChapterId('');
+      setLines([]);
+      return;
+    }
+    if (!chapters.some((c) => c.id === selectedChapterId)) {
       setSelectedChapterId(chapters[0].id);
     }
   }, [chapters, selectedChapterId]);
@@ -181,13 +186,18 @@ export const ScriptWorkbench: React.FC<Props> = ({
       alert('本章还没有已合成的台词音频');
       return;
     }
-    onPlayPlaylist(
-      ready.map((l) => ({
+    const seenPaths = new Set<string>();
+    const tracks: PlayTrack[] = [];
+    for (const l of ready) {
+      if (seenPaths.has(l.audio_path)) continue;
+      seenPaths.add(l.audio_path);
+      tracks.push({
         title: `${l.speaker_name} · #${l.line_index + 1}`,
         subtitle: l.source_text.slice(0, 50),
         url: `/api/audio/line/${l.id}`,
-      }))
-    );
+      });
+    }
+    onPlayPlaylist(tracks);
   };
 
   const visibleLines = onlyWarnings ? lines.filter((l) => l.qc_warning || l.synth_status !== 'done') : lines;

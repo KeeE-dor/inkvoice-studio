@@ -140,9 +140,27 @@ def reorder_files(project_id: str, body: ReorderFilesRequest) -> dict:
 
 @router.delete("/projects/{project_id}/files/{file_id}")
 def delete_file(project_id: str, file_id: str) -> dict:
+    source_files = db.list_source_files(project_id)
+    target_sf = next((sf for sf in source_files if sf["id"] == file_id), None)
+    target_chapters = [
+        c["id"]
+        for c in db.list_chapters(project_id, include_raw=False)
+        if c.get("source_file_id") == file_id
+    ]
     ok = db.delete_source_file(project_id, file_id)
     if not ok:
         raise HTTPException(status_code=404, detail="源文件不存在")
+
+    # 清理磁盘上已删除的源文件与对应章节音频缓存
+    if target_sf and target_sf.get("file_path"):
+        try:
+            Path(target_sf["file_path"]).unlink(missing_ok=True)
+        except Exception:
+            pass
+    p_dir = db.project_dir(project_id)
+    for ch_id in target_chapters:
+        shutil.rmtree(p_dir / "audio" / ch_id, ignore_errors=True)
+
     return {
         "ok": True,
         "project": db.get_project(project_id),

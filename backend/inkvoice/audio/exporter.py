@@ -121,14 +121,15 @@ def _build_concat_and_meta(
     album_title: str,
     author: str,
 ) -> tuple[Path, Path]:
-    concat_txt = exports_dir / "_concat.txt"
+    tok = db.new_id("tmp")
+    concat_txt = exports_dir / f"_concat_{tok}.txt"
     concat_lines = []
     for bc in built_items:
         p_str = str(bc["wav_path"].resolve()).replace("\\", "/").replace("'", "'\\''")
         concat_lines.append(f"file '{p_str}'")
     concat_txt.write_text("\n".join(concat_lines), encoding="utf-8")
 
-    meta_txt = exports_dir / "_ffmetadata.txt"
+    meta_txt = exports_dir / f"_ffmetadata_{tok}.txt"
     meta_lines = [
         ";FFMETADATA1",
         f"title={_escape_ffmetadata(album_title)}",
@@ -172,7 +173,7 @@ async def _encode_concat_mp3(
         ff_args = ["-i", str(built_items[0]["wav_path"])]
         concat_txt = None
     else:
-        concat_txt = exports_dir / "_concat_mp3.txt"
+        concat_txt = exports_dir / f"_concat_mp3_{db.new_id('tmp')}.txt"
         concat_lines = [
             "file '{}'".format(str(bc["wav_path"].resolve()).replace("\\", "/").replace("'", "'\\''"))
             for bc in built_items
