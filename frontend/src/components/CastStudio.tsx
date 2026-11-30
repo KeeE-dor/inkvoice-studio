@@ -23,6 +23,7 @@ interface Props {
   prebuiltVoices: PrebuiltVoice[];
   openaiVoices: PrebuiltVoice[];
   drama3Voices?: { id: string; name: string }[];
+  indexttsVoices?: { id: string; name: string }[];
   ttsProvider: string;
   customVoicePool: string[];
   onRefreshAll: () => Promise<void>;
@@ -45,6 +46,7 @@ export const CastStudio: React.FC<Props> = ({
   prebuiltVoices,
   openaiVoices,
   drama3Voices = [],
+  indexttsVoices = [],
   ttsProvider,
   customVoicePool,
   onRefreshAll,
@@ -550,6 +552,7 @@ export const CastStudio: React.FC<Props> = ({
                         [
                           ...customVoicePool,
                           ...drama3Voices.map((v) => v.id),
+                        ...indexttsVoices.map((v) => v.id),
                           ...prebuiltVoices.map((v) => v.id),
                           ...openaiVoices.map((v) => v.id),
                         ].includes(ch.voice_id)
@@ -589,13 +592,20 @@ export const CastStudio: React.FC<Props> = ({
                             ))}
                         </optgroup>
                       )}
-                      {customVoicePool.length > 0 && ttsProvider === 'openai_compatible' && (
-                        <optgroup label="本地 / 自定义音色库">
-                          {customVoicePool.map((cv) => (
-                            <option key={`custom-${cv}`} value={cv}>
-                              {cv}
+                      {ttsProvider === 'openai_compatible' && (indexttsVoices.length > 0 || customVoicePool.length > 0) && (
+                        <optgroup label="IndexTTS 本地标注音色库">
+                          {indexttsVoices.map((iv) => (
+                            <option key={`it-${iv.id}`} value={iv.id}>
+                              {iv.name}
                             </option>
                           ))}
+                          {customVoicePool
+                            .filter((cv) => !indexttsVoices.some((iv) => iv.id === cv))
+                            .map((cv) => (
+                              <option key={`custom-${cv}`} value={cv}>
+                                {cv}
+                              </option>
+                            ))}
                         </optgroup>
                       )}
                       {(ttsProvider === 'gemini_native' || ttsProvider === 'gemini_relay' || !ttsProvider) && (

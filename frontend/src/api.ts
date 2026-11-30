@@ -43,6 +43,7 @@ export const api = {
       prebuilt_voices: PrebuiltVoice[];
       openai_voices: PrebuiltVoice[];
       drama3_voices?: { id: string; name: string }[];
+      indextts_voices?: { id: string; name: string }[];
       allowed_inline_tags: string[];
       custom_voice_quota: number;
     }>('/api/settings'),

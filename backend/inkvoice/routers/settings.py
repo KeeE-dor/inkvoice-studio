@@ -45,6 +45,43 @@ def _load_drama3_local_voices() -> list[dict[str, str]]:
     return items
 
 
+def _load_indextts_local_voices() -> list[dict[str, str]]:
+    import csv
+    from inkvoice.config import BASE_DIR
+
+    voices_dir = BASE_DIR / "index-tts" / "voices"
+    if not voices_dir.is_dir():
+        return []
+
+    supported = {".wav", ".mp3", ".flac", ".ogg", ".m4a"}
+    stems = {p.stem for p in voices_dir.iterdir() if p.is_file() and p.suffix.lower() in supported}
+    if not stems:
+        return []
+
+    labels: dict[str, str] = {}
+    csv_path = voices_dir / "音色对照表.csv"
+    if csv_path.is_file():
+        try:
+            with csv_path.open("r", encoding="utf-8-sig") as f:
+                for row in csv.DictReader(f):
+                    fn = (row.get("文件名") or "").strip()
+                    if not fn:
+                        continue
+                    stem = fn.rsplit(".", 1)[0]
+                    src = (row.get("来源/分类标签") or row.get("来源") or "").strip()
+                    feat = (row.get("角色/特征") or row.get("音色特征与定位") or "").strip()
+                    if src and feat:
+                        labels[stem] = f"[{src}] {feat}"
+                    elif feat:
+                        labels[stem] = feat
+        except Exception:
+            pass
+
+    items = [{"id": stem, "name": labels.get(stem) or stem} for stem in sorted(stems)]
+    items.sort(key=lambda x: x["name"])
+    return items
+
+
 @router.get("/settings")
 def get_settings() -> dict:
     return {
@@ -52,6 +89,7 @@ def get_settings() -> dict:
         "prebuilt_voices": PREBUILT_VOICES,
         "openai_voices": OPENAI_STANDARD_VOICES,
         "drama3_voices": _load_drama3_local_voices(),
+        "indextts_voices": _load_indextts_local_voices(),
         "minor_archetypes": MINOR_ARCHETYPES,
         "allowed_inline_tags": sorted(ALLOWED_INLINE_TAGS),
         "custom_voice_quota": MAX_CUSTOM_VOICES_QUOTA,

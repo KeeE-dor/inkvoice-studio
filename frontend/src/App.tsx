@@ -72,6 +72,7 @@ export function App() {
   const [prebuiltVoices, setPrebuiltVoices] = useState<PrebuiltVoice[]>([]);
   const [openaiVoices, setOpenaiVoices] = useState<PrebuiltVoice[]>([]);
   const [drama3Voices, setDrama3Voices] = useState<{ id: string; name: string }[]>([]);
+  const [indexttsVoices, setIndexttsVoices] = useState<{ id: string; name: string }[]>([]);
 
   const [projects, setProjects] = useState<Project[]>([]);
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);
@@ -96,6 +97,7 @@ export function App() {
       setPrebuiltVoices(res.prebuilt_voices);
       setOpenaiVoices(res.openai_voices || []);
       setDrama3Voices(res.drama3_voices || []);
+      setIndexttsVoices(res.indextts_voices || []);
     } catch {
       // ignore
     }
@@ -468,6 +470,7 @@ export function App() {
             prebuiltVoices={prebuiltVoices}
             openaiVoices={openaiVoices}
             drama3Voices={drama3Voices}
+            indexttsVoices={indexttsVoices}
             ttsProvider={settings.tts_provider || 'gemini_native'}
             customVoicePool={customVoicePool}
             onRefreshAll={() => loadCurrentProject(currentProject.id)}
