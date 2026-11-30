@@ -326,13 +326,16 @@ class OpenAICompatibleTTSClient:
 
             if is_local or any("indextts" in m.lower() for m in target_models):
                 if is_narrator or level <= 0:
-                    extra_params = {"emo_alpha": 0.0, "temperature": 0.65, "top_p": 0.75}
+                    extra_params = {"emo_alpha": 0.6, "temperature": 0.68, "top_p": 0.78}
                 elif level == 1:
-                    extra_params = {"emo_alpha": 0.45, "temperature": 0.72, "top_p": 0.80}
+                    extra_params = {"emo_alpha": 0.8, "temperature": 0.74, "top_p": 0.82}
                 else:
-                    extra_params = {"emo_alpha": 0.85, "temperature": 0.82, "top_p": 0.86}
+                    extra_params = {"emo_alpha": 1.0, "temperature": 0.82, "top_p": 0.86}
 
-        instructions = _build_instructions(eff_style, "" if (emotion_intensity is not None and is_local) else voice_prompt)
+        if emotion_intensity is not None and is_local:
+            instructions = (eff_style or "").strip()
+        else:
+            instructions = _build_instructions(eff_style, voice_prompt)
 
         last_err: Exception | None = None
         for target_model in target_models:
