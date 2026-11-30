@@ -106,6 +106,28 @@ export const ScriptWorkbench: React.FC<Props> = ({
     }
   }, [selectedChapterId]);
 
+  const activeChapter = chapters.find((c) => c.id === selectedChapterId);
+
+  // 当后台任务分段入库新台词或更新合成状态时，静默刷新当前章节台词列表
+  useEffect(() => {
+    if (!selectedChapterId || !activeChapter) return;
+    let cancelled = false;
+    api
+      .listLines(selectedChapterId)
+      .then((res) => {
+        if (!cancelled) setLines(res.lines);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    selectedChapterId,
+    activeChapter?.line_count,
+    activeChapter?.done_line_count,
+    activeChapter?.script_status,
+  ]);
+
   const speakerColorMap = useMemo(() => {
     const map: Record<string, string> = { 旁白: SPEAKER_COLORS[0] };
     characters.forEach((c, i) => {
@@ -201,7 +223,6 @@ export const ScriptWorkbench: React.FC<Props> = ({
   };
 
   const visibleLines = onlyWarnings ? lines.filter((l) => l.qc_warning || l.synth_status !== 'done') : lines;
-  const activeChapter = chapters.find((c) => c.id === selectedChapterId);
 
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">

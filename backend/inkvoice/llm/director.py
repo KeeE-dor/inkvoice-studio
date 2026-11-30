@@ -145,6 +145,36 @@ def merge_consecutive_speaker_lines(
     return merged
 
 
+def _prepare_chapter_lines(
+    chapter: dict[str, Any],
+    raw_lines: list[dict[str, Any]],
+    narrator_char: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    merged = merge_consecutive_speaker_lines(raw_lines, max_chars=400)
+    title_clean = (chapter.get("title") or "").strip()
+    if (
+        merged
+        and title_clean
+        and title_clean not in (merged[0].get("source_text") or "")[: len(title_clean) + 6]
+    ):
+        merged.insert(
+            0,
+            {
+                "speaker_name": "旁白",
+                "character_id": narrator_char["id"] if narrator_char else None,
+                "source_text": title_clean,
+                "tts_text": title_clean,
+                "emotion_zh": "章节标题",
+                "style": "",
+                "emotion_intensity": 0,
+                "is_thought": 0,
+                "pause_after_ms": 950,
+                "qc_warning": "",
+            },
+        )
+    return merged
+
+
 async def direct_chapters(
     project_id: str,
     *,
@@ -314,27 +344,18 @@ async def direct_chapters(
                     }
                 )
 
-        chapter_lines = merge_consecutive_speaker_lines(chapter_lines, max_chars=400)
-        title_clean = (ch.get("title") or "").strip()
-        if (
-            chapter_lines
-            and title_clean
-            and title_clean not in (chapter_lines[0].get("source_text") or "")[: len(title_clean) + 6]
-        ):
-            chapter_lines.insert(
-                0,
-                {
-                    "speaker_name": "旁白",
-                    "character_id": narrator_char["id"] if narrator_char else None,
-                    "source_text": title_clean,
-                    "tts_text": title_clean,
-                    "emotion_zh": "章节标题",
-                    "style": "",
-                    "pause_after_ms": 950,
-                    "qc_warning": "",
-                },
+            # 每个片段编排完立即落盘缓存，网页端可实时刷出已生成的台词，中途中断也能保留进度
+            partial_lines = _prepare_chapter_lines(ch, chapter_lines, narrator_char)
+            db.replace_chapter_lines(ch["id"], project_id, partial_lines)
+            await _emit(
+                progress_cb,
+                done_cnt,
+                total,
+                f"正在导演编排：{ch['title']}（片段 {idx}/{len(chunks)}，已入库 {len(partial_lines)} 句）",
             )
-        saved_lines = db.replace_chapter_lines(ch["id"], project_id, chapter_lines)
+
+        final_lines = _prepare_chapter_lines(ch, chapter_lines, narrator_char)
+        saved_lines = db.replace_chapter_lines(ch["id"], project_id, final_lines)
         db.update_chapter(ch["id"], script_status="done", synth_status="pending")
         total_lines_created += len(saved_lines)
         done_cnt += 1
