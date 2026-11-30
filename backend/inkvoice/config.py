@@ -33,6 +33,8 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "llm_direct_chunk_chars": "5000",
     "llm_max_tokens": "16384",
     "llm_timeout_seconds": "300",
+    "llm_model_fallback": "true",
+    "llm_max_retries": "3",
     "gemini_api_key": os.environ.get("GEMINI_API_KEY", ""),
     "gemini_tts_model": os.environ.get("GEMINI_TTS_MODEL", "gemini-3.8-flash-tts"),
     "gemini_tts_concurrency": "4",

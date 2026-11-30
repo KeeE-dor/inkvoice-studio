@@ -17,6 +17,8 @@ class SettingsUpdate(BaseModel):
     llm_direct_chunk_chars: str | None = None
     llm_max_tokens: str | None = None
     llm_timeout_seconds: str | None = None
+    llm_model_fallback: str | None = None
+    llm_max_retries: str | None = None
     gemini_api_key: str | None = None
     gemini_tts_model: str | None = None
     gemini_tts_concurrency: str | None = None

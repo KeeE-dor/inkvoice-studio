@@ -296,7 +296,7 @@ async def auto_assign_voices(project_id: str, only_unassigned: bool = False) -> 
     import csv
     import json
     from inkvoice.config import BASE_DIR, OPENAI_STANDARD_VOICES, PREBUILT_VOICES
-    from inkvoice.llm.client import OpenAICompatibleClient
+    from inkvoice.llm.client import OpenAICompatibleClient, llm_kwargs_from_settings
 
     proj = db.get_project(project_id)
     if not proj:
@@ -408,13 +408,7 @@ async def auto_assign_voices(project_id: str, only_unassigned: bool = False) -> 
     assignments: dict[str, str] = {}
     if cfg.get("llm_api_key"):
         try:
-            llm = OpenAICompatibleClient(
-                base_url=cfg["llm_base_url"],
-                api_key=cfg["llm_api_key"],
-                model=cfg["llm_model"],
-                concurrency=int(cfg.get("llm_concurrency", "4")),
-                json_mode=cfg.get("llm_json_mode", "auto"),
-            )
+            llm = OpenAICompatibleClient(**llm_kwargs_from_settings(cfg))
             char_payload = [
                 {
                     "id": c["id"],

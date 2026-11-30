@@ -9,7 +9,7 @@ from typing import Any, Awaitable, Callable
 from inkvoice import db
 from inkvoice.config import ALLOWED_INLINE_TAGS
 from inkvoice.llm.analyzer import split_text_by_paragraphs
-from inkvoice.llm.client import OpenAICompatibleClient
+from inkvoice.llm.client import OpenAICompatibleClient, llm_kwargs_from_settings
 from inkvoice.llm.prompts import (
     PASS_B1_SYSTEM,
     PASS_B2_SYSTEM,
@@ -163,14 +163,7 @@ async def direct_chapters(
     direct_chunk_chars = max(1000, int(settings.get("llm_direct_chunk_chars", "5000") or "5000"))
     max_tokens = max(2048, int(settings.get("llm_max_tokens", "16384") or "16384"))
     timeout_s = max(60.0, float(settings.get("llm_timeout_seconds", "300") or "300"))
-    llm = OpenAICompatibleClient(
-        base_url=settings["llm_base_url"],
-        api_key=settings["llm_api_key"],
-        model=settings["llm_model"],
-        concurrency=int(settings.get("llm_concurrency", "4")),
-        json_mode=settings.get("llm_json_mode", "auto"),
-        timeout=timeout_s,
-    )
+    llm = OpenAICompatibleClient(**llm_kwargs_from_settings(settings, timeout=timeout_s))
 
     characters = db.list_characters(project_id)
     if not characters:

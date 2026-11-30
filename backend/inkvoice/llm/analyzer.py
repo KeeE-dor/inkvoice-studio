@@ -7,7 +7,7 @@ from typing import Any, Awaitable, Callable
 
 from inkvoice import db
 from inkvoice.config import MINOR_ARCHETYPES, PREBUILT_VOICES
-from inkvoice.llm.client import OpenAICompatibleClient
+from inkvoice.llm.client import OpenAICompatibleClient, llm_kwargs_from_settings
 from inkvoice.llm.prompts import (
     PASS_A1_BATCH_SYSTEM,
     PASS_A1_SYSTEM,
@@ -121,14 +121,7 @@ async def analyze_project(
     max_tokens = max(2048, int(settings.get("llm_max_tokens", "16384") or "16384"))
     timeout_s = max(60.0, float(settings.get("llm_timeout_seconds", "300") or "300"))
 
-    llm = OpenAICompatibleClient(
-        base_url=settings["llm_base_url"],
-        api_key=settings["llm_api_key"],
-        model=settings["llm_model"],
-        concurrency=int(settings.get("llm_concurrency", "4")),
-        json_mode=settings.get("llm_json_mode", "auto"),
-        timeout=timeout_s,
-    )
+    llm = OpenAICompatibleClient(**llm_kwargs_from_settings(settings, timeout=timeout_s))
 
     all_chapters = db.list_chapters(project_id, include_raw=True)
     if chapter_ids:

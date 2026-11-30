@@ -280,7 +280,7 @@ export const SettingsModal: React.FC<Props> = ({ open, settings, onClose, onSave
                   className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
                 />
               </label>
-              <label className="block text-xs sm:col-span-2">
+              <label className="block text-xs">
                 <span className="mb-1 block font-medium text-stone-600">单次最大输出 Tokens</span>
                 <input
                   type="number"
@@ -291,6 +291,32 @@ export const SettingsModal: React.FC<Props> = ({ open, settings, onClose, onSave
                   onChange={(e) => setForm({ ...form, llm_max_tokens: e.target.value })}
                   className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
                 />
+              </label>
+              <label className="block text-xs">
+                <span className="mb-1 block font-medium text-stone-600">单模型失败重试次数（0=不重试）</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={10}
+                  step={1}
+                  value={form.llm_max_retries ?? '3'}
+                  onChange={(e) => setForm({ ...form, llm_max_retries: e.target.value })}
+                  className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                />
+              </label>
+              <label className="flex items-start gap-2 text-xs text-stone-700 sm:col-span-2">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={form.llm_model_fallback !== 'false'}
+                  onChange={(e) =>
+                    setForm({ ...form, llm_model_fallback: e.target.checked ? 'true' : 'false' })
+                  }
+                />
+                <span>
+                  <strong className="font-medium text-stone-800">启用多模型失败轮询切换</strong>
+                  ：开启后，当上方「模型名称」中用逗号填了多个模型时，第一个模型连续失败达到重试次数后自动切换到第二个及后续模型；关闭则仅使用第一个模型。
+                </span>
               </label>
             </div>
             {llmStatus && (

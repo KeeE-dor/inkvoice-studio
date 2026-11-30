@@ -249,3 +249,82 @@ async def test_llm_client_falls_back_to_next_model(monkeypatch):
     assert client.last_used_model == "model-backup"
     assert called_models.count("model-primary") == 4
     assert called_models[-1] == "model-backup"
+
+
+@pytest.mark.asyncio
+async def test_llm_client_respects_custom_retries_and_fallback_toggle(monkeypatch):
+    import httpx
+    from openai import RateLimitError
+    from inkvoice.llm.client import OpenAICompatibleClient
+
+    async def _fast_sleep(_):
+        return None
+
+    monkeypatch.setattr("inkvoice.llm.client.asyncio.sleep", _fast_sleep)
+
+    # 1. 开启轮询 + 自定义重试 1 次（共尝试 2 次后切换第二模型）
+    called_a: list[str] = []
+
+    class FakeChunk:
+        def __init__(self, text: str):
+            self.choices = [type("C", (), {"delta": type("D", (), {"content": text})()})()]
+
+    class FakeStream:
+        def __init__(self, text: str):
+            self._items = [FakeChunk(text)]
+
+        def __aiter__(self):
+            self._idx = 0
+            return self
+
+        async def __anext__(self):
+            if self._idx >= len(self._items):
+                raise StopAsyncIteration
+            item = self._items[self._idx]
+            self._idx += 1
+            return item
+
+    c1 = OpenAICompatibleClient.from_settings(
+        {
+            "llm_base_url": "https://relay.example.com/v1",
+            "llm_api_key": "sk-test",
+            "llm_model": "m1, m2",
+            "llm_model_fallback": "true",
+            "llm_max_retries": "1",
+        }
+    )
+
+    async def fake_create_a(**kwargs):
+        m = kwargs["model"]
+        called_a.append(m)
+        if m == "m1":
+            req = httpx.Request("POST", "https://relay.example.com/v1/chat/completions")
+            raise RateLimitError("429", response=httpx.Response(429, request=req), body={})
+        return FakeStream('{"ok": true}')
+
+    monkeypatch.setattr(c1.client.chat.completions, "create", fake_create_a)
+    res = await c1.chat_json("sys", "user")
+    assert res == {"ok": True}
+    assert called_a == ["m1", "m1", "m2"]
+
+    # 2. 关闭轮询 + 重试 0 次（仅尝试第一个模型 1 次即失败）
+    called_b: list[str] = []
+    c2 = OpenAICompatibleClient.from_settings(
+        {
+            "llm_base_url": "https://relay.example.com/v1",
+            "llm_api_key": "sk-test",
+            "llm_model": "m1, m2",
+            "llm_model_fallback": "false",
+            "llm_max_retries": "0",
+        }
+    )
+
+    async def fake_create_b(**kwargs):
+        called_b.append(kwargs["model"])
+        req = httpx.Request("POST", "https://relay.example.com/v1/chat/completions")
+        raise RateLimitError("429", response=httpx.Response(429, request=req), body={})
+
+    monkeypatch.setattr(c2.client.chat.completions, "create", fake_create_b)
+    with pytest.raises(RuntimeError):
+        await c2.chat_json("sys", "user")
+    assert called_b == ["m1"]

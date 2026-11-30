@@ -8,6 +8,8 @@ export interface AppSettings {
   llm_direct_chunk_chars: string;
   llm_max_tokens: string;
   llm_timeout_seconds: string;
+  llm_model_fallback?: string;
+  llm_max_retries?: string;
   gemini_api_key: string;
   gemini_tts_model: string;
   gemini_tts_concurrency: string;

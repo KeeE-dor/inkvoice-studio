@@ -147,6 +147,33 @@ def _parse_model_list(model_spec: str) -> list[str]:
     return ordered
 
 
+def llm_kwargs_from_settings(
+    settings: dict[str, Any],
+    *,
+    timeout: float | None = None,
+) -> dict[str, Any]:
+    raw_fallback = str(settings.get("llm_model_fallback", "true")).strip().lower()
+    model_fallback = raw_fallback in ("1", "true", "yes", "on")
+    raw_retries = settings.get("llm_max_retries")
+    try:
+        max_retries = max(0, min(10, int(raw_retries))) if raw_retries not in (None, "") else 3
+    except (TypeError, ValueError):
+        max_retries = 3
+    eff_timeout = timeout if timeout is not None else max(
+        60.0, float(settings.get("llm_timeout_seconds", "300") or "300")
+    )
+    return {
+        "base_url": settings["llm_base_url"],
+        "api_key": settings["llm_api_key"],
+        "model": settings["llm_model"],
+        "concurrency": int(settings.get("llm_concurrency", "4") or "4"),
+        "json_mode": settings.get("llm_json_mode", "auto"),
+        "timeout": eff_timeout,
+        "model_fallback": model_fallback,
+        "max_retries": max_retries,
+    }
+
+
 class OpenAICompatibleClient:
     """通用 OpenAI 兼容 Chat Completions 异步封装，支持多模型顺延备选与重试。"""
 
@@ -158,23 +185,37 @@ class OpenAICompatibleClient:
         concurrency: int = 4,
         json_mode: str = "auto",
         timeout: float = 300.0,
+        model_fallback: bool = True,
+        max_retries: int | None = None,
     ) -> None:
         if not api_key:
             raise ValueError("尚未配置 LLM API Key，请先在右上角「接口配置」中填写。")
         self.base_url = (base_url or "https://api.openai.com/v1").strip().rstrip("/")
         self.api_key = api_key.strip()
-        self.models = _parse_model_list(model)
-        if not self.models:
+        parsed_models = _parse_model_list(model)
+        if not parsed_models:
             raise ValueError("尚未配置 LLM 模型名称，请先在右上角「接口配置」中填写。")
+        self.model_fallback = bool(model_fallback)
+        self.models = parsed_models if self.model_fallback else parsed_models[:1]
         self.model = self.models[0]
         self.last_used_model = self.models[0]
         self.json_mode = json_mode or "auto"
+        self.max_retries = max(0, int(max_retries)) if max_retries is not None else None
         self.semaphore = asyncio.Semaphore(max(1, int(concurrency)))
         self.client = AsyncOpenAI(
             api_key=self.api_key,
             base_url=self.base_url,
             timeout=timeout,
         )
+
+    @classmethod
+    def from_settings(
+        cls,
+        settings: dict[str, Any],
+        *,
+        timeout: float | None = None,
+    ) -> "OpenAICompatibleClient":
+        return cls(**llm_kwargs_from_settings(settings, timeout=timeout))
 
     async def chat_json(
         self,
@@ -184,7 +225,10 @@ class OpenAICompatibleClient:
         max_tokens: int = 4096,
     ) -> Any:
         last_err: Exception | None = None
-        max_attempts = 4 if len(self.models) > 1 else 5
+        if self.max_retries is not None:
+            max_attempts = max(1, 1 + self.max_retries)
+        else:
+            max_attempts = 4 if len(self.models) > 1 else 5
 
         for current_model in self.models:
             use_json_format = self.json_mode in ("auto", "json_object")

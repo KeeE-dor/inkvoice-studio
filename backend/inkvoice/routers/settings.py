@@ -16,7 +16,7 @@ from inkvoice.config import (
     OPENAI_STANDARD_VOICES,
     PREBUILT_VOICES,
 )
-from inkvoice.llm.client import OpenAICompatibleClient
+from inkvoice.llm.client import OpenAICompatibleClient, llm_kwargs_from_settings
 from inkvoice.models import SettingsUpdate
 from inkvoice.tts.factory import build_tts_client_from_settings
 from inkvoice.tts.gemini_relay_tts import normalize_gemini_host_root
@@ -109,13 +109,7 @@ async def test_llm(body: SettingsUpdate | None = None) -> dict:
         for k, v in body.model_dump(exclude_none=True).items():
             settings[k] = str(v)
     try:
-        client = OpenAICompatibleClient(
-            base_url=settings["llm_base_url"],
-            api_key=settings["llm_api_key"],
-            model=settings["llm_model"],
-            concurrency=int(settings.get("llm_concurrency", "4")),
-            json_mode=settings.get("llm_json_mode", "auto"),
-        )
+        client = OpenAICompatibleClient(**llm_kwargs_from_settings(settings))
         return await client.test_connection()
     except Exception as exc:
         logger.warning("test-llm 失败: %s", exc)
