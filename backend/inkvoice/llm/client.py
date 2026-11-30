@@ -154,6 +154,8 @@ def llm_kwargs_from_settings(
 ) -> dict[str, Any]:
     raw_fallback = str(settings.get("llm_model_fallback", "true")).strip().lower()
     model_fallback = raw_fallback in ("1", "true", "yes", "on")
+    raw_mode = str(settings.get("llm_fallback_mode", "sequential")).strip().lower()
+    fallback_mode = raw_mode if raw_mode in ("sequential", "round_robin") else "sequential"
     raw_retries = settings.get("llm_max_retries")
     try:
         max_retries = max(0, min(10, int(raw_retries))) if raw_retries not in (None, "") else 3
@@ -170,12 +172,13 @@ def llm_kwargs_from_settings(
         "json_mode": settings.get("llm_json_mode", "auto"),
         "timeout": eff_timeout,
         "model_fallback": model_fallback,
+        "fallback_mode": fallback_mode,
         "max_retries": max_retries,
     }
 
 
 class OpenAICompatibleClient:
-    """通用 OpenAI 兼容 Chat Completions 异步封装，支持多模型顺延备选与重试。"""
+    """通用 OpenAI 兼容 Chat Completions 异步封装，支持多模型顺延/轮询切换与重试。"""
 
     def __init__(
         self,
@@ -186,6 +189,7 @@ class OpenAICompatibleClient:
         json_mode: str = "auto",
         timeout: float = 300.0,
         model_fallback: bool = True,
+        fallback_mode: str = "sequential",
         max_retries: int | None = None,
     ) -> None:
         if not api_key:
@@ -196,6 +200,7 @@ class OpenAICompatibleClient:
         if not parsed_models:
             raise ValueError("尚未配置 LLM 模型名称，请先在右上角「接口配置」中填写。")
         self.model_fallback = bool(model_fallback)
+        self.fallback_mode = fallback_mode if fallback_mode in ("sequential", "round_robin") else "sequential"
         self.models = parsed_models if self.model_fallback else parsed_models[:1]
         self.model = self.models[0]
         self.last_used_model = self.models[0]
@@ -217,6 +222,67 @@ class OpenAICompatibleClient:
     ) -> "OpenAICompatibleClient":
         return cls(**llm_kwargs_from_settings(settings, timeout=timeout))
 
+    async def _request_model_once(
+        self,
+        *,
+        current_model: str,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float,
+        max_tokens: int,
+        use_json_format: bool,
+        attempt: int,
+        max_attempts: int,
+    ) -> Any:
+        async with self.semaphore:
+            logger.info("LLM 请求 model=%s attempt=%d/%d", current_model, attempt + 1, max_attempts)
+            kwargs: dict[str, Any] = {
+                "model": current_model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+            }
+            if use_json_format:
+                kwargs["response_format"] = {"type": "json_object"}
+            kwargs["stream"] = True
+
+            stream = await self.client.chat.completions.create(**kwargs)
+            parts: list[str] = []
+            reasoning_parts: list[str] = []
+            async for chunk in stream:
+                choices = getattr(chunk, "choices", None)
+                if not choices:
+                    continue
+                delta = getattr(choices[0], "delta", None)
+                if not delta:
+                    continue
+                piece = getattr(delta, "content", None)
+                if piece:
+                    parts.append(piece)
+                r_piece = getattr(delta, "reasoning_content", None)
+                if r_piece:
+                    reasoning_parts.append(r_piece)
+            content = "".join(parts)
+            if not content.strip():
+                if reasoning_parts:
+                    try:
+                        result = extract_json_payload("".join(reasoning_parts))
+                        self.last_used_model = current_model
+                        logger.info("LLM 从 reasoning_content 解析成功 model=%s", current_model)
+                        return result
+                    except Exception:
+                        pass
+                raise ValueError(
+                    f"模型返回空内容 (reasoning={sum(len(x) for x in reasoning_parts)}字，可能与 json_object 模式或 max_tokens={max_tokens} 不兼容)"
+                )
+            result = extract_json_payload(content)
+            self.last_used_model = current_model
+            logger.info("LLM 响应成功 model=%s chars=%d", current_model, len(content))
+            return result
+
     async def chat_json(
         self,
         system_prompt: str,
@@ -230,92 +296,98 @@ class OpenAICompatibleClient:
         else:
             max_attempts = 4 if len(self.models) > 1 else 5
 
-        for current_model in self.models:
-            use_json_format = self.json_mode in ("auto", "json_object")
-            for attempt in range(max_attempts):
-                async with self.semaphore:
+        if self.fallback_mode == "round_robin" and len(self.models) > 1:
+            json_fmt_map = {m: (self.json_mode in ("auto", "json_object")) for m in self.models}
+            dead_models: set[str] = set()
+            for round_idx in range(max_attempts):
+                had_rate_limit = False
+                for current_model in self.models:
+                    if current_model in dead_models:
+                        continue
                     try:
-                        logger.info("LLM 请求 model=%s attempt=%d/%d", current_model, attempt + 1, max_attempts)
-                        kwargs: dict[str, Any] = {
-                            "model": current_model,
-                            "messages": [
-                                {"role": "system", "content": system_prompt},
-                                {"role": "user", "content": user_prompt},
-                            ],
-                            "temperature": temperature,
-                            "max_tokens": max_tokens,
-                        }
-                        if use_json_format:
-                            kwargs["response_format"] = {"type": "json_object"}
-                        kwargs["stream"] = True
-
-                        stream = await self.client.chat.completions.create(**kwargs)
-                        parts: list[str] = []
-                        reasoning_parts: list[str] = []
-                        async for chunk in stream:
-                            choices = getattr(chunk, "choices", None)
-                            if not choices:
-                                continue
-                            delta = getattr(choices[0], "delta", None)
-                            if not delta:
-                                continue
-                            piece = getattr(delta, "content", None)
-                            if piece:
-                                parts.append(piece)
-                            r_piece = getattr(delta, "reasoning_content", None)
-                            if r_piece:
-                                reasoning_parts.append(r_piece)
-                        content = "".join(parts)
-                        if not content.strip():
-                            if reasoning_parts:
-                                try:
-                                    result = extract_json_payload("".join(reasoning_parts))
-                                    self.last_used_model = current_model
-                                    logger.info("LLM 从 reasoning_content 解析成功 model=%s", current_model)
-                                    return result
-                                except Exception:
-                                    pass
-                            if use_json_format and self.json_mode == "auto":
-                                use_json_format = False
-                            raise ValueError(
-                                f"模型返回空内容 (reasoning={sum(len(x) for x in reasoning_parts)}字，可能与 json_object 模式或 max_tokens={max_tokens} 不兼容)"
-                            )
-                        result = extract_json_payload(content)
-                        self.last_used_model = current_model
-                        logger.info("LLM 响应成功 model=%s chars=%d", current_model, len(content))
-                        return result
+                        return await self._request_model_once(
+                            current_model=current_model,
+                            system_prompt=system_prompt,
+                            user_prompt=user_prompt,
+                            temperature=temperature,
+                            max_tokens=max_tokens,
+                            use_json_format=json_fmt_map[current_model],
+                            attempt=round_idx,
+                            max_attempts=max_attempts,
+                        )
                     except BadRequestError as exc:
                         msg = str(exc).lower()
                         logger.warning("LLM 400 错误 model=%s: %s", current_model, str(exc)[:200])
-                        if use_json_format and ("response_format" in msg or "json_object" in msg or "json" in msg):
-                            use_json_format = False
-                            last_err = exc
-                            continue
-                        if any(hint in msg for hint in RETRIABLE_400_HINTS):
-                            last_err = exc
-                            if attempt < max_attempts - 1:
-                                await asyncio.sleep(2.0 * (2**attempt))
-                                continue
-                            break
-                        if len(self.models) > 1:
-                            last_err = exc
-                            break
-                        raise
+                        last_err = exc
+                        if json_fmt_map[current_model] and ("response_format" in msg or "json_object" in msg or "json" in msg):
+                            json_fmt_map[current_model] = False
+                        elif not any(hint in msg for hint in RETRIABLE_400_HINTS):
+                            dead_models.add(current_model)
                     except RateLimitError as exc:
                         last_err = exc
-                        logger.warning("LLM 429 限流 model=%s attempt=%d/%d", current_model, attempt + 1, max_attempts)
-                        if attempt == max_attempts - 1:
-                            break
-                        # 429 限流采用更长退避，等待上游 RPM/TPM 窗口恢复
-                        await asyncio.sleep(min(40.0, 5.0 * (2**attempt)))
+                        had_rate_limit = True
+                        logger.warning("LLM 429 限流 model=%s round=%d/%d", current_model, round_idx + 1, max_attempts)
                     except (APIConnectionError, APITimeoutError, APIError, ValueError) as exc:
                         last_err = exc
-                        logger.warning("LLM 请求异常 model=%s attempt=%d/%d: %s", current_model, attempt + 1, max_attempts, str(exc)[:200])
-                        if getattr(exc, "status_code", None) == 404 and len(self.models) > 1:
-                            break
-                        if attempt == max_attempts - 1:
-                            break
-                        await asyncio.sleep(2.0 * (2**attempt))
+                        logger.warning("LLM 请求异常 model=%s round=%d/%d: %s", current_model, round_idx + 1, max_attempts, str(exc)[:200])
+                        if getattr(exc, "status_code", None) == 404:
+                            dead_models.add(current_model)
+                        elif "模型返回空内容" in str(exc) and json_fmt_map[current_model] and self.json_mode == "auto":
+                            json_fmt_map[current_model] = False
+                if len(dead_models) >= len(self.models):
+                    break
+                if round_idx < max_attempts - 1:
+                    delay = min(40.0, 5.0 * (2**round_idx)) if had_rate_limit else 2.0 * (2**round_idx)
+                    await asyncio.sleep(delay)
+            raise RuntimeError(f"LLM 请求失败: {last_err}") from last_err
+
+        for current_model in self.models:
+            use_json_format = self.json_mode in ("auto", "json_object")
+            for attempt in range(max_attempts):
+                try:
+                    return await self._request_model_once(
+                        current_model=current_model,
+                        system_prompt=system_prompt,
+                        user_prompt=user_prompt,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        use_json_format=use_json_format,
+                        attempt=attempt,
+                        max_attempts=max_attempts,
+                    )
+                except BadRequestError as exc:
+                    msg = str(exc).lower()
+                    logger.warning("LLM 400 错误 model=%s: %s", current_model, str(exc)[:200])
+                    if use_json_format and ("response_format" in msg or "json_object" in msg or "json" in msg):
+                        use_json_format = False
+                        last_err = exc
+                        continue
+                    if any(hint in msg for hint in RETRIABLE_400_HINTS):
+                        last_err = exc
+                        if attempt < max_attempts - 1:
+                            await asyncio.sleep(2.0 * (2**attempt))
+                            continue
+                        break
+                    if len(self.models) > 1:
+                        last_err = exc
+                        break
+                    raise
+                except RateLimitError as exc:
+                    last_err = exc
+                    logger.warning("LLM 429 限流 model=%s attempt=%d/%d", current_model, attempt + 1, max_attempts)
+                    if attempt == max_attempts - 1:
+                        break
+                    await asyncio.sleep(min(40.0, 5.0 * (2**attempt)))
+                except (APIConnectionError, APITimeoutError, APIError, ValueError) as exc:
+                    last_err = exc
+                    logger.warning("LLM 请求异常 model=%s attempt=%d/%d: %s", current_model, attempt + 1, max_attempts, str(exc)[:200])
+                    if "模型返回空内容" in str(exc) and use_json_format and self.json_mode == "auto":
+                        use_json_format = False
+                    if getattr(exc, "status_code", None) == 404 and len(self.models) > 1:
+                        break
+                    if attempt == max_attempts - 1:
+                        break
+                    await asyncio.sleep(2.0 * (2**attempt))
 
         raise RuntimeError(f"LLM 请求失败: {last_err}") from last_err
 

@@ -9,6 +9,7 @@ export interface AppSettings {
   llm_max_tokens: string;
   llm_timeout_seconds: string;
   llm_model_fallback?: string;
+  llm_fallback_mode?: 'sequential' | 'round_robin' | string;
   llm_max_retries?: string;
   gemini_api_key: string;
   gemini_tts_model: string;

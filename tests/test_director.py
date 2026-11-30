@@ -328,3 +328,29 @@ async def test_llm_client_respects_custom_retries_and_fallback_toggle(monkeypatc
     with pytest.raises(RuntimeError):
         await c2.chat_json("sys", "user")
     assert called_b == ["m1"]
+
+    # 3. 交替轮询模式 (round_robin) + 3 个模型 + 重试 2 次（最多 3 轮：1->2->3->1->2->3）
+    called_c: list[str] = []
+    c3 = OpenAICompatibleClient.from_settings(
+        {
+            "llm_base_url": "https://relay.example.com/v1",
+            "llm_api_key": "sk-test",
+            "llm_model": "m1, m2, m3",
+            "llm_model_fallback": "true",
+            "llm_fallback_mode": "round_robin",
+            "llm_max_retries": "2",
+        }
+    )
+
+    async def fake_create_c(**kwargs):
+        m = kwargs["model"]
+        called_c.append(m)
+        if len(called_c) < 6:
+            req = httpx.Request("POST", "https://relay.example.com/v1/chat/completions")
+            raise RateLimitError("429", response=httpx.Response(429, request=req), body={})
+        return FakeStream('{"ok": true, "round": 2}')
+
+    monkeypatch.setattr(c3.client.chat.completions, "create", fake_create_c)
+    res_c = await c3.chat_json("sys", "user")
+    assert res_c == {"ok": True, "round": 2}
+    assert called_c == ["m1", "m2", "m3", "m1", "m2", "m3"]

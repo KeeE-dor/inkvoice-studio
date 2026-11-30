@@ -304,20 +304,35 @@ export const SettingsModal: React.FC<Props> = ({ open, settings, onClose, onSave
                   className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
                 />
               </label>
-              <label className="flex items-start gap-2 text-xs text-stone-700 sm:col-span-2">
-                <input
-                  type="checkbox"
-                  className="mt-0.5"
-                  checked={form.llm_model_fallback !== 'false'}
-                  onChange={(e) =>
-                    setForm({ ...form, llm_model_fallback: e.target.checked ? 'true' : 'false' })
-                  }
-                />
-                <span>
-                  <strong className="font-medium text-stone-800">启用多模型失败轮询切换</strong>
-                  ：开启后，当上方「模型名称」中用逗号填了多个模型时，第一个模型连续失败达到重试次数后自动切换到第二个及后续模型；关闭则仅使用第一个模型。
-                </span>
-              </label>
+              <div className="space-y-2 sm:col-span-2">
+                <label className="flex items-start gap-2 text-xs text-stone-700">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={form.llm_model_fallback !== 'false'}
+                    onChange={(e) =>
+                      setForm({ ...form, llm_model_fallback: e.target.checked ? 'true' : 'false' })
+                    }
+                  />
+                  <span>
+                    <strong className="font-medium text-stone-800">启用多模型失败切换</strong>
+                    ：开启后在「模型名称」中用逗号填多个模型即可自动切换；关闭则仅使用第一个模型。
+                  </span>
+                </label>
+                {form.llm_model_fallback !== 'false' && (
+                  <label className="flex items-center gap-2 pl-5 text-xs">
+                    <span className="font-medium text-stone-600">多模型切换模式</span>
+                    <select
+                      value={form.llm_fallback_mode || 'sequential'}
+                      onChange={(e) => setForm({ ...form, llm_fallback_mode: e.target.value })}
+                      className="rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-xs focus:border-amber-500 focus:outline-none"
+                    >
+                      <option value="sequential">顺序兜底（1→1→1 再切 2→2→2）</option>
+                      <option value="round_robin">交替轮询（1→2→3 再 1→2→3）</option>
+                    </select>
+                  </label>
+                )}
+              </div>
             </div>
             {llmStatus && (
               <div
