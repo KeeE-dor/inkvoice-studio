@@ -79,31 +79,35 @@ async def synthesize_single_line(line_id: str) -> dict[str, Any]:
     if not line:
         raise ValueError(f"台词不存在: {line_id}")
 
+    cfg = db.get_all_settings()
+    intensity_enabled = str(cfg.get("emotion_intensity_enabled", "true")).strip().lower() in ("1", "true", "yes", "on")
     client, _ = build_tts_client_from_settings()
     voice_id = line.get("voice_id") or "Charon"
+    is_narrator = (line.get("speaker_name") or "").strip() == "旁白"
+    eff_intensity = max(0, min(2, int(line.get("emotion_intensity") or 0))) if intensity_enabled else 0
     p_dir = db.project_dir(line["project_id"])
     out_path = p_dir / "audio" / line["chapter_id"] / f"{line['id']}.wav"
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     spoken_text = normalize_tts_for_speech(line["tts_text"])
-    chunks = split_long_tts_text(spoken_text, max_chars=180)
+    chunks = split_long_tts_text(spoken_text, max_chars=360)
+
+    def _build_kwargs(seg_text: str) -> dict[str, Any]:
+        kw: dict[str, Any] = {
+            "text": seg_text,
+            "voice_id": voice_id,
+            "style": "" if is_narrator else line.get("style", ""),
+            "voice_prompt": line.get("voice_prompt", ""),
+        }
+        if getattr(client, "supports_emotion_intensity", False):
+            kw["emotion_intensity"] = eff_intensity
+            kw["is_narrator"] = is_narrator
+        return kw
+
     if len(chunks) <= 1:
-        wav_bytes = await client.synthesize_line(
-            text=spoken_text,
-            voice_id=voice_id,
-            style=line.get("style", ""),
-            voice_prompt=line.get("voice_prompt", ""),
-        )
+        wav_bytes = await client.synthesize_line(**_build_kwargs(spoken_text))
     else:
-        part_wavs = [
-            await client.synthesize_line(
-                text=seg,
-                voice_id=voice_id,
-                style=line.get("style", ""),
-                voice_prompt=line.get("voice_prompt", ""),
-            )
-            for seg in chunks
-        ]
+        part_wavs = [await client.synthesize_line(**_build_kwargs(seg)) for seg in chunks]
         wav_bytes = concat_wav_bytes(part_wavs, pause_ms=120)
     duration_ms, warning = check_audio_qc(wav_bytes, line["tts_text"])
     wav_bytes = normalize_wav_bytes(wav_bytes)
@@ -198,6 +202,10 @@ def group_lines_for_same_speaker(
             contiguous = int(ln.get("line_index", -1)) == int(prev.get("line_index", -1)) + 1
             no_scene_break = int(prev.get("pause_after_ms") or 0) < 900
             same_voice = (prev.get("voice_id") or "Charon").strip() == (ln.get("voice_id") or "Charon").strip()
+            same_thought = bool(prev.get("is_thought")) == bool(ln.get("is_thought"))
+            prev_int = int(prev.get("emotion_intensity") or 0)
+            ln_int = int(ln.get("emotion_intensity") or 0)
+            same_intensity = (prev_int == ln_int) and prev_int < 2
             both_narrator = (
                 (prev.get("speaker_name") or "").strip() == "旁白"
                 and (ln.get("speaker_name") or "").strip() == "旁白"
@@ -213,6 +221,8 @@ def group_lines_for_same_speaker(
                 and contiguous
                 and no_scene_break
                 and same_voice
+                and same_thought
+                and same_intensity
                 and same_style
                 and same_prompt
                 and len(cur) < limit_lines
@@ -333,6 +343,7 @@ async def synthesize_project_chapters(
     cfg = db.get_all_settings()
     client, concurrency = build_tts_client_from_settings()
     provider = str(cfg.get("tts_provider", "")).strip().lower()
+    intensity_enabled = str(cfg.get("emotion_intensity_enabled", "true")).strip().lower() in ("1", "true", "yes", "on")
     if provider == "drama3":
         multi_speaker_enabled = str(cfg.get("drama3_multi_speaker", "false")).strip().lower() in ("1", "true", "yes", "on")
     else:
@@ -422,6 +433,11 @@ async def synthesize_project_chapters(
             return ""
         return ln.get("style", "")
 
+    def _effective_intensity(ln: dict[str, Any]) -> int:
+        if not intensity_enabled:
+            return 0
+        return max(0, min(2, int(ln.get("emotion_intensity") or 0)))
+
     async def _call_synth_line(
         *,
         text: str,
@@ -429,6 +445,8 @@ async def synthesize_project_chapters(
         style: str,
         voice_prompt: str,
         seed_offset: int = 0,
+        emotion_intensity: int = 0,
+        is_narrator: bool = False,
     ) -> bytes:
         spoken = normalize_tts_for_speech(text)
         max_seg_chars = 380 if provider == "drama3" else 450
@@ -443,6 +461,9 @@ async def synthesize_project_chapters(
             }
             if seed_offset and getattr(client, "supports_seed_offset", False):
                 kwargs["seed_offset"] = seed_offset
+            if getattr(client, "supports_emotion_intensity", False):
+                kwargs["emotion_intensity"] = emotion_intensity
+                kwargs["is_narrator"] = is_narrator
             return await client.synthesize_line(**kwargs)
 
         if len(segments) <= 1:
@@ -459,12 +480,16 @@ async def synthesize_project_chapters(
                 return
             voice_id = ln.get("voice_id") or "Charon"
             eff_style = _effective_style(ln)
+            is_narrator = (ln.get("speaker_name") or "").strip() == "旁白"
+            eff_int = _effective_intensity(ln)
             try:
                 wav_bytes = await _call_synth_line(
                     text=ln["tts_text"],
                     voice_id=voice_id,
                     style=eff_style,
                     voice_prompt=ln.get("voice_prompt", ""),
+                    emotion_intensity=eff_int,
+                    is_narrator=is_narrator,
                 )
                 duration_ms, warn = check_audio_qc(wav_bytes, ln["tts_text"])
                 # 若声学 QC 触发异常（如漏读/截断；已内置静音重试的引擎跳过静音重录），自动换 seed 补录 1 次
@@ -475,6 +500,8 @@ async def synthesize_project_chapters(
                         style=eff_style,
                         voice_prompt=ln.get("voice_prompt", ""),
                         seed_offset=1,
+                        emotion_intensity=eff_int,
+                        is_narrator=is_narrator,
                     )
                     r_dur, r_warn = check_audio_qc(retry_bytes, ln["tts_text"])
                     if not r_warn or r_dur > duration_ms:
@@ -505,6 +532,8 @@ async def synthesize_project_chapters(
         first = group[0]
         voice_id = first.get("voice_id") or "Charon"
         eff_style = next((s for ln in group if (s := _effective_style(ln).strip())), "")
+        is_narrator = (first.get("speaker_name") or "").strip() == "旁白"
+        eff_int = max(_effective_intensity(ln) for ln in group)
         combined_text = "\n".join((ln.get("tts_text") or "").strip() for ln in group if (ln.get("tts_text") or "").strip())
         fallback_needed = False
         async with sem:
@@ -516,6 +545,8 @@ async def synthesize_project_chapters(
                     voice_id=voice_id,
                     style=eff_style,
                     voice_prompt=first.get("voice_prompt", ""),
+                    emotion_intensity=eff_int,
+                    is_narrator=is_narrator,
                 )
                 duration_ms, warn = check_audio_qc(wav_bytes, combined_text)
                 if _should_retry_qc(client, warn):
@@ -525,6 +556,8 @@ async def synthesize_project_chapters(
                         style=eff_style,
                         voice_prompt=first.get("voice_prompt", ""),
                         seed_offset=1,
+                        emotion_intensity=eff_int,
+                        is_narrator=is_narrator,
                     )
                     r_dur, r_warn = check_audio_qc(retry_bytes, combined_text)
                     if not r_warn or r_dur > duration_ms:

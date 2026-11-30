@@ -133,6 +133,8 @@ def init_db() -> None:
                 tts_text TEXT NOT NULL,
                 emotion_zh TEXT NOT NULL DEFAULT '',
                 style TEXT NOT NULL DEFAULT '',
+                emotion_intensity INTEGER NOT NULL DEFAULT 0,
+                is_thought INTEGER NOT NULL DEFAULT 0,
                 pause_after_ms INTEGER NOT NULL DEFAULT 300,
                 audio_path TEXT NOT NULL DEFAULT '',
                 duration_ms INTEGER NOT NULL DEFAULT 0,
@@ -168,6 +170,12 @@ def init_db() -> None:
                 "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
                 (k, v),
             )
+        # 兼容旧库：增量补齐 script_lines 新字段
+        existing_cols = {r["name"] for r in conn.execute("PRAGMA table_info(script_lines)").fetchall()}
+        if "emotion_intensity" not in existing_cols:
+            conn.execute("ALTER TABLE script_lines ADD COLUMN emotion_intensity INTEGER NOT NULL DEFAULT 0")
+        if "is_thought" not in existing_cols:
+            conn.execute("ALTER TABLE script_lines ADD COLUMN is_thought INTEGER NOT NULL DEFAULT 0")
 
 
 def _row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -671,16 +679,18 @@ def replace_chapter_lines(chapter_id: str, project_id: str, lines: list[dict[str
                 """
                 INSERT INTO script_lines (
                     id, chapter_id, project_id, line_index, speaker_name, character_id,
-                    source_text, tts_text, emotion_zh, style, pause_after_ms,
+                    source_text, tts_text, emotion_zh, style, emotion_intensity, is_thought, pause_after_ms,
                     audio_path, duration_ms, synth_status, qc_warning, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, 'pending', ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, 'pending', ?, ?)
                 """,
                 (
                     lid, chapter_id, project_id, idx,
                     line["speaker_name"], line.get("character_id"),
                     line["source_text"], line["tts_text"],
                     line.get("emotion_zh", ""), line.get("style", ""),
+                    max(0, min(2, int(line.get("emotion_intensity") or 0))),
+                    1 if line.get("is_thought") else 0,
                     int(line.get("pause_after_ms", 300)),
                     line.get("qc_warning", ""), now,
                 ),
@@ -720,10 +730,14 @@ def get_script_line(line_id: str) -> dict[str, Any] | None:
 def update_script_line(line_id: str, **fields: Any) -> dict[str, Any] | None:
     allowed = {
         "speaker_name", "character_id", "source_text", "tts_text",
-        "emotion_zh", "style", "pause_after_ms", "audio_path",
+        "emotion_zh", "style", "emotion_intensity", "is_thought", "pause_after_ms", "audio_path",
         "duration_ms", "synth_status", "qc_warning", "line_index",
     }
     updates = {k: v for k, v in fields.items() if k in allowed and v is not None}
+    if "emotion_intensity" in updates:
+        updates["emotion_intensity"] = max(0, min(2, int(updates["emotion_intensity"])))
+    if "is_thought" in updates:
+        updates["is_thought"] = 1 if updates["is_thought"] else 0
     if not updates:
         return get_script_line(line_id)
     updates["updated_at"] = utc_now_iso()
@@ -753,16 +767,18 @@ def insert_script_line_after(after_line_id: str | None, chapter_id: str, project
             """
             INSERT INTO script_lines (
                 id, chapter_id, project_id, line_index, speaker_name, character_id,
-                source_text, tts_text, emotion_zh, style, pause_after_ms,
+                source_text, tts_text, emotion_zh, style, emotion_intensity, is_thought, pause_after_ms,
                 audio_path, duration_ms, synth_status, qc_warning, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, 'pending', '', ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, 'pending', '', ?)
             """,
             (
                 lid, chapter_id, project_id, insert_idx,
                 data.get("speaker_name", "旁白"), data.get("character_id"),
                 data.get("source_text", ""), data.get("tts_text", ""),
                 data.get("emotion_zh", ""), data.get("style", ""),
+                max(0, min(2, int(data.get("emotion_intensity") or 0))),
+                1 if data.get("is_thought") else 0,
                 int(data.get("pause_after_ms", 300)), now,
             ),
         )

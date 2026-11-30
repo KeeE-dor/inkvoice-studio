@@ -260,6 +260,9 @@ async def export_project(
     total_steps = len(chapters) + extra_steps
     done = 0
 
+    cfg = db.get_all_settings()
+    thought_sfx_enabled = str(cfg.get("thought_sfx_enabled", "true")).strip().lower() in ("1", "true", "yes", "on")
+
     await _emit(progress_cb, 0, total_steps, "正在按剧本节奏拼装各章音频...")
 
     for ch in chapters:
@@ -270,7 +273,12 @@ async def export_project(
             continue
 
         wav_path = chapters_wav_dir / f"{ch['chapter_index']:04d}_{safe_filename(ch['title'])}.wav"
-        dur_ms, timeline = await asyncio.to_thread(assemble_chapter_wav, ready_lines, wav_path)
+        dur_ms, timeline = await asyncio.to_thread(
+            assemble_chapter_wav,
+            ready_lines,
+            wav_path,
+            apply_thought_sfx=thought_sfx_enabled,
+        )
         if dur_ms <= 0:
             done += 1
             continue

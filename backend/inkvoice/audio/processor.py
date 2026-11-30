@@ -5,13 +5,22 @@ from __future__ import annotations
 import array
 import io
 import math
+import subprocess
 import wave
 from pathlib import Path
 from typing import Any
 
+import imageio_ffmpeg
+
 TARGET_SAMPLE_RATE = 24000
 TARGET_SPEECH_RMS = 4125.0
 PEAK_LIMIT = 30145.0
+INNER_THOUGHT_FILTER = (
+    "apad=pad_dur=0.22,"
+    "highpass=f=170,lowpass=f=5600,"
+    "aecho=0.85:0.82:38|72|115:0.22|0.14|0.08,"
+    "volume=-1.5dB"
+)
 
 
 def _resample_pcm_mono16(samples: array.array, src_rate: int, dst_rate: int) -> array.array:
@@ -252,12 +261,76 @@ def concat_wav_bytes(chunks: list[bytes], *, pause_ms: int = 120) -> bytes:
     return buf.getvalue()
 
 
+def apply_inner_thought_sfx_wav(wav_bytes: bytes, *, sample_rate: int = TARGET_SAMPLE_RATE) -> bytes:
+    """为角色心理独白叠加广播剧级轻度内心空间混响（无损后处理，失败时回退原声）。"""
+    if not wav_bytes:
+        return wav_bytes
+    try:
+        ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        cmd = [
+            ffmpeg_exe,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "wav",
+            "-i",
+            "pipe:0",
+            "-af",
+            INNER_THOUGHT_FILTER,
+            "-ar",
+            str(sample_rate),
+            "-ac",
+            "1",
+            "-sample_fmt",
+            "s16",
+            "-f",
+            "wav",
+            "pipe:1",
+        ]
+        res = subprocess.run(cmd, input=wav_bytes, shell=False, capture_output=True, timeout=15)
+        if res.returncode == 0 and res.stdout and res.stdout[:4] == b"RIFF":
+            return res.stdout
+    except Exception:
+        pass
+    return wav_bytes
+
+
+def apply_inner_thought_sfx_pcm(pcm_bytes: bytes, *, sample_rate: int = TARGET_SAMPLE_RATE) -> tuple[bytes, int]:
+    """对 16-bit 单声道 PCM 施加内心独白音效，返回 (新 PCM, 新时长 ms)。"""
+    if not pcm_bytes:
+        return pcm_bytes, 0
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm_bytes)
+    processed_wav = apply_inner_thought_sfx_wav(buf.getvalue(), sample_rate=sample_rate)
+    try:
+        with wave.open(io.BytesIO(processed_wav), "rb") as wf:
+            frames = wf.getnframes()
+            rate = wf.getframerate() or sample_rate
+            out_pcm = wf.readframes(frames)
+            if out_pcm:
+                samples = array.array("h")
+                samples.frombytes(out_pcm)
+                samples = apply_edge_fade(samples, sample_rate=rate, fade_ms=15)
+                dur_ms = int((len(samples) / rate) * 1000)
+                return samples.tobytes(), dur_ms
+    except Exception:
+        pass
+    return pcm_bytes, int((len(pcm_bytes) / 2 / sample_rate) * 1000)
+
+
 def assemble_chapter_wav(
     lines: list[dict[str, Any]],
     out_wav_path: Path,
     *,
     lead_in_ms: int = 450,
     sample_rate: int = TARGET_SAMPLE_RATE,
+    apply_thought_sfx: bool = True,
 ) -> tuple[int, list[dict[str, Any]]]:
     """将一章已合成的所有台词 WAV 按上下文节奏拼接为完整章节 WAV，并返回精确时间轴。"""
     out_wav_path.parent.mkdir(parents=True, exist_ok=True)
@@ -283,6 +356,8 @@ def assemble_chapter_wav(
             pcm_bytes, dur_ms = load_and_trim_wav(Path(ap), target_rate=sample_rate)
             if not pcm_bytes or dur_ms <= 0:
                 continue
+            if apply_thought_sfx and bool(ln.get("is_thought")) and (ln.get("speaker_name") or "").strip() != "旁白":
+                pcm_bytes, dur_ms = apply_inner_thought_sfx_pcm(pcm_bytes, sample_rate=sample_rate)
 
             # 若多句共享同一份 Multi-Speaker 音频，合并它们的字幕文本并取最后一句的停顿
             end_idx = i

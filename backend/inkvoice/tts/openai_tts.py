@@ -86,9 +86,10 @@ def _build_instructions(style: str, voice_prompt: str) -> str:
 
 
 class OpenAICompatibleTTSClient:
-    """支持 OpenAI 兼容 /audio/speech 与 /chat/completions 音频合成的客户端。"""
+    """支持 OpenAI 兼容 /audio/speech 与 /chat/completions 音频合成的客户端（含本地 IndexTTS2 适配）。"""
 
     supports_voice_design = False
+    supports_emotion_intensity = True
 
     def __init__(
         self,
@@ -148,6 +149,7 @@ class OpenAICompatibleTTSClient:
         voice_id: str,
         instructions: str,
         target_model: str,
+        extra_params: dict[str, Any] | None = None,
     ) -> bytes:
         url = f"{self.base_url}/audio/speech"
         headers = {
@@ -162,6 +164,8 @@ class OpenAICompatibleTTSClient:
         }
         if self.send_instructions and instructions:
             payload["instructions"] = instructions
+        if extra_params:
+            payload.update(extra_params)
 
         last_err: Exception | None = None
         is_local = "127.0.0.1" in self.base_url or "localhost" in self.base_url
@@ -299,6 +303,8 @@ class OpenAICompatibleTTSClient:
         style: str = "",
         voice_prompt: str = "",
         model: str | None = None,
+        emotion_intensity: int | None = None,
+        is_narrator: bool = False,
     ) -> bytes:
         prepared = self._prepare_text(text)
         if model and model.strip():
@@ -307,7 +313,26 @@ class OpenAICompatibleTTSClient:
         else:
             target_models = self.models
         target_voice = (voice_id or "Charon").strip()
-        instructions = _build_instructions(style, voice_prompt)
+        is_local = "127.0.0.1" in self.base_url or "localhost" in self.base_url
+
+        eff_style = style
+        extra_params: dict[str, Any] | None = None
+        if emotion_intensity is not None:
+            level = max(0, min(2, int(emotion_intensity)))
+            if is_narrator or level <= 0:
+                eff_style = ""
+            elif level == 1 and style:
+                eff_style = f"subtle and natural, {style}"
+
+            if is_local or any("indextts" in m.lower() for m in target_models):
+                if is_narrator or level <= 0:
+                    extra_params = {"emo_alpha": 0.0, "temperature": 0.65, "top_p": 0.75}
+                elif level == 1:
+                    extra_params = {"emo_alpha": 0.45, "temperature": 0.72, "top_p": 0.80}
+                else:
+                    extra_params = {"emo_alpha": 0.85, "temperature": 0.82, "top_p": 0.86}
+
+        instructions = _build_instructions(eff_style, "" if (emotion_intensity is not None and is_local) else voice_prompt)
 
         last_err: Exception | None = None
         for target_model in target_models:
@@ -320,11 +345,13 @@ class OpenAICompatibleTTSClient:
                         target_model=target_model,
                     )
                 else:
+                    use_extra = extra_params if (is_local or "indextts" in target_model.lower()) else None
                     wav = await self._call_speech_endpoint(
                         text=prepared,
                         voice_id=target_voice,
                         instructions=instructions,
                         target_model=target_model,
+                        extra_params=use_extra,
                     )
                 self.last_used_model = target_model
                 return wav

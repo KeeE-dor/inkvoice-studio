@@ -765,6 +765,39 @@ export const SettingsModal: React.FC<Props> = ({ open, settings, onClose, onSave
               </div>
             )}
 
+            {/* 通用表演与音效控制（Drama 3 与 IndexTTS 均适用） */}
+            <div className="mt-4 space-y-2 rounded-lg border border-stone-200 bg-white/80 p-3">
+              <div className="text-xs font-semibold text-stone-700">表演强度与心理独白音效（适配 Drama 3 / IndexTTS）</div>
+              <label className="flex items-start gap-2 text-xs text-stone-700">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={form.emotion_intensity_enabled !== 'false'}
+                  onChange={(e) =>
+                    setForm({ ...form, emotion_intensity_enabled: e.target.checked ? 'true' : 'false' })
+                  }
+                />
+                <span>
+                  <strong className="font-medium text-stone-800">启用按句分级情绪控制（自然 / 适度 / 激烈）</strong>
+                  ：按每句标定的强度动态调节 Drama 3 温度与指令、IndexTTS 情感权重（<code className="rounded bg-stone-100 px-1">emo_alpha</code>）。关闭则全书按「自然克制」统一合成，音色最稳。
+                </span>
+              </label>
+              <label className="flex items-start gap-2 text-xs text-stone-700">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={form.thought_sfx_enabled !== 'false'}
+                  onChange={(e) =>
+                    setForm({ ...form, thought_sfx_enabled: e.target.checked ? 'true' : 'false' })
+                  }
+                />
+                <span>
+                  <strong className="font-medium text-stone-800">启用角色心理独白音效（💭 心理）</strong>
+                  ：在试听和导出时自动为心理活动台词叠加轻度广播剧内心空间混响（无损后处理，开关无需重录 TTS）。
+                </span>
+              </label>
+            </div>
+
             {ttsStatus && (
               <div
                 className={`mt-3 flex items-center gap-1.5 text-xs ${

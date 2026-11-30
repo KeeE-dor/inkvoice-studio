@@ -7,11 +7,12 @@ import logging
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from inkvoice import db
 from inkvoice.audio.exporter import export_project, list_exported_files
+from inkvoice.audio.processor import apply_inner_thought_sfx_wav
 from inkvoice.jobs import job_manager
 from inkvoice.llm.analyzer import analyze_project
 from inkvoice.llm.director import direct_chapters
@@ -50,6 +51,11 @@ def get_line_audio(line_id: str):
     ap = Path(line["audio_path"])
     if not ap.exists():
         raise HTTPException(status_code=404, detail="音频文件不存在")
+    if bool(line.get("is_thought")) and (line.get("speaker_name") or "").strip() != "旁白":
+        cfg = db.get_all_settings()
+        if str(cfg.get("thought_sfx_enabled", "true")).strip().lower() in ("1", "true", "yes", "on"):
+            processed = apply_inner_thought_sfx_wav(ap.read_bytes())
+            return Response(content=processed, media_type="audio/wav")
     return FileResponse(ap, media_type="audio/wav")
 
 

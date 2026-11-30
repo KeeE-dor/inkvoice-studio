@@ -25,6 +25,8 @@ export interface AppSettings {
   tts_multi_speaker?: string;
   drama3_multi_speaker?: string;
   drama3_base_url?: string;
+  emotion_intensity_enabled?: string;
+  thought_sfx_enabled?: string;
 }
 
 export interface PrebuiltVoice {
@@ -121,6 +123,8 @@ export interface ScriptLine {
   tts_text: string;
   emotion_zh: string;
   style: string;
+  emotion_intensity?: number;
+  is_thought?: number | boolean;
   pause_after_ms: number;
   audio_path: string;
   duration_ms: number;

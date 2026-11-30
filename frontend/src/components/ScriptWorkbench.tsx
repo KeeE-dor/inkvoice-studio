@@ -557,6 +557,40 @@ export const ScriptWorkbench: React.FC<Props> = ({
                         ))}
                       </select>
 
+                      <select
+                        value={Number(ln.emotion_intensity ?? 0)}
+                        onChange={(e) =>
+                          handleUpdateLine(ln.id, { emotion_intensity: Number(e.target.value) })
+                        }
+                        title="本句情绪强度：自然（音色最稳）/ 适度（轻度有戏）/ 激烈（高潮爆发）"
+                        className={`rounded-lg border px-2 py-1 text-xs font-medium ${
+                          Number(ln.emotion_intensity ?? 0) >= 2
+                            ? 'border-rose-300 bg-rose-50 text-rose-700'
+                            : Number(ln.emotion_intensity ?? 0) === 1
+                            ? 'border-amber-300 bg-amber-50 text-amber-800'
+                            : 'border-stone-200 bg-stone-50 text-stone-600'
+                        }`}
+                      >
+                        <option value={0}>自然</option>
+                        <option value={1}>适度</option>
+                        <option value={2}>激烈</option>
+                      </select>
+
+                      {ln.speaker_name !== '旁白' && (
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateLine(ln.id, { is_thought: !Boolean(ln.is_thought) })}
+                          title="标记为角色心理活动/内心独白（试听与导出自动叠加轻度内心混响，无需重录）"
+                          className={`rounded-lg border px-2 py-1 text-xs font-medium transition ${
+                            Boolean(ln.is_thought)
+                              ? 'border-indigo-400 bg-indigo-50 text-indigo-700'
+                              : 'border-stone-200 bg-white text-stone-500 hover:border-indigo-300 hover:text-indigo-600'
+                          }`}
+                        >
+                          💭 心理
+                        </button>
+                      )}
+
                       <input
                         type="text"
                         defaultValue={ln.emotion_zh}

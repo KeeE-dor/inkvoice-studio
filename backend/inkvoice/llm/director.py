@@ -121,10 +121,14 @@ def merge_consecutive_speaker_lines(
             and cur.get("speaker_name") == nxt.get("speaker_name")
         )
         is_narrator = (cur.get("speaker_name") or "").strip() == "旁白"
+        same_thought = bool(cur.get("is_thought")) == bool(nxt.get("is_thought"))
+        cur_int = int(cur.get("emotion_intensity") or 0)
+        nxt_int = int(nxt.get("emotion_intensity") or 0)
+        same_intensity = (cur_int == nxt_int) and cur_int < 2
         same_style = is_narrator or ((cur.get("style") or "") == (nxt.get("style") or ""))
         combined_len = len(cur.get("tts_text") or "") + len(nxt.get("tts_text") or "") + 1
 
-        if same_speaker and same_style and combined_len <= max_chars:
+        if same_speaker and same_thought and same_intensity and same_style and combined_len <= max_chars:
             sep = " <short pause> " if int(cur.get("pause_after_ms") or 300) >= 480 else " "
             cur["source_text"] = f"{cur.get('source_text', '')}{nxt.get('source_text', '')}"
             cur["tts_text"] = f"{cur.get('tts_text', '')}{sep}{nxt.get('tts_text', '')}".strip()
@@ -294,6 +298,14 @@ async def direct_chapters(
                 spk_name, char_id = _resolve_speaker(str(item.get("speaker") or "旁白"), lookup, narrator_char)
                 pause_ms = int(item.get("pause_after_ms") or 320)
                 pause_ms = max(80, min(1500, pause_ms))
+                try:
+                    raw_int = int(item.get("emotion_intensity") or 0)
+                except (TypeError, ValueError):
+                    raw_int = 0
+                emotion_intensity = max(0, min(2, raw_int))
+                is_thought = 1 if (bool(item.get("is_thought")) and spk_name != "旁白") else 0
+                if spk_name == "旁白" and emotion_intensity > 1:
+                    emotion_intensity = 1
                 chapter_lines.append(
                     {
                         "speaker_name": spk_name,
@@ -302,6 +314,8 @@ async def direct_chapters(
                         "tts_text": tts_txt,
                         "emotion_zh": str(item.get("emotion_zh") or "").strip()[:40],
                         "style": sanitize_style(str(item.get("style") or "")),
+                        "emotion_intensity": emotion_intensity,
+                        "is_thought": is_thought,
                         "pause_after_ms": pause_ms,
                         "qc_warning": warn_msg if li_idx == 0 and warn_msg else "",
                     }

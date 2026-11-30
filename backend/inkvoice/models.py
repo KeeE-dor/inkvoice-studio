@@ -34,6 +34,8 @@ class SettingsUpdate(BaseModel):
     tts_multi_speaker: str | None = None
     drama3_multi_speaker: str | None = None
     drama3_base_url: str | None = None
+    emotion_intensity_enabled: str | None = None
+    thought_sfx_enabled: str | None = None
 
 
 class ProjectCreate(BaseModel):
@@ -120,6 +122,8 @@ class ScriptLineCreate(BaseModel):
     tts_text: str = ""
     emotion_zh: str = ""
     style: str = ""
+    emotion_intensity: int = Field(default=0, ge=0, le=2)
+    is_thought: bool = False
     pause_after_ms: int = 300
 
 
@@ -130,6 +134,8 @@ class ScriptLineUpdate(BaseModel):
     tts_text: str | None = None
     emotion_zh: str | None = None
     style: str | None = None
+    emotion_intensity: int | None = Field(default=None, ge=0, le=2)
+    is_thought: bool | None = None
     pause_after_ms: int | None = None
 
 

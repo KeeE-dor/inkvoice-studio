@@ -50,6 +50,8 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "tts_multi_speaker": "true",
     "drama3_multi_speaker": "false",
     "drama3_base_url": "http://127.0.0.1:8879",
+    "emotion_intensity_enabled": "true",
+    "thought_sfx_enabled": "true",
 }
 
 # OpenAI 兼容 TTS 常见标准音色

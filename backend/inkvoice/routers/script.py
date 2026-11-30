@@ -70,6 +70,8 @@ def create_line(chapter_id: str, body: ScriptLineCreate) -> dict:
             "tts_text": sanitize_tts_text(body.tts_text or body.source_text),
             "emotion_zh": body.emotion_zh,
             "style": sanitize_style(body.style),
+            "emotion_intensity": body.emotion_intensity,
+            "is_thought": 1 if body.is_thought else 0,
             "pause_after_ms": body.pause_after_ms,
         },
     )
@@ -87,9 +89,13 @@ def update_line(line_id: str, body: ScriptLineUpdate) -> dict:
         updates["tts_text"] = sanitize_tts_text(updates["tts_text"])
     if "style" in updates:
         updates["style"] = sanitize_style(updates["style"])
+    if "is_thought" in updates:
+        updates["is_thought"] = 1 if updates["is_thought"] else 0
 
-    # 如果改变了说话人、台词或表演读法，标记需重录（并清理同组共享合并音频）
-    needs_resynth = any(k in updates for k in ("character_id", "speaker_name", "tts_text", "style"))
+    # 如果改变了说话人、台词、表演读法或情绪强度，标记需重录（切换心理独白音效为无损后处理，无需重录）
+    needs_resynth = any(
+        k in updates for k in ("character_id", "speaker_name", "tts_text", "style", "emotion_intensity")
+    )
     if needs_resynth and (existing.get("synth_status") == "done" or existing.get("audio_path")):
         if existing.get("audio_path"):
             db.invalidate_shared_audio_group(existing["chapter_id"], existing["audio_path"])

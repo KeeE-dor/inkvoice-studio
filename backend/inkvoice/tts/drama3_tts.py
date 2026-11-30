@@ -6,6 +6,7 @@ import asyncio
 import csv
 import hashlib
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,42 @@ import httpx
 from inkvoice.config import BASE_DIR
 
 logger = logging.getLogger("inkvoice.drama3")
+
+_EXTREME_STYLE_WORDS_RE = re.compile(
+    r"\b(?:furious|screaming|shouting|yelling|hysterical|overly|dramatic|crying|sobbing|fake|extreme|wildly|maniacal)\b",
+    re.IGNORECASE,
+)
+
+
+def _drama3_delivery_params(
+    style: str,
+    emotion_intensity: int = 0,
+    is_narrator: bool = False,
+) -> tuple[str, float, float]:
+    """根据每句情绪强度与是否旁白，返回 (direction, temperature, top_p)。
+
+    Drama 3 GGUF 默认 temperature=1.0, top_p=0.9，容易导致同角色音色漂移与用力过猛；
+    这里按 0(自然) / 1(适度) / 2(激烈) 分级压低采样随机性并克制 direction。
+    """
+    level = max(0, min(2, int(emotion_intensity or 0)))
+    clean_style = (style or "").strip()
+
+    if is_narrator or level <= 0:
+        return "", (0.58 if is_narrator else 0.62), (0.72 if is_narrator else 0.75)
+
+    if level == 1:
+        soft = _EXTREME_STYLE_WORDS_RE.sub("", clean_style)
+        soft = re.sub(r"[,;]+", ",", soft)
+        soft = re.sub(r"\s{2,}", " ", soft).strip(" ,;-")
+        direction = f"subtle, natural, keep reference voice consistent: {soft}" if soft else ""
+        return direction, 0.68, 0.78
+
+    direction = (
+        f"keep reference voice consistent, {clean_style}"
+        if clean_style
+        else "expressive, keep reference voice consistent"
+    )
+    return direction, 0.78, 0.84
 
 
 def _load_voice_transcripts() -> dict[str, str]:
@@ -48,6 +85,7 @@ class Drama3TTSClient:
     supports_voice_design = True
     handles_silence_retry = True
     supports_seed_offset = True
+    supports_emotion_intensity = True
     max_multi_speaker_voices = 3
 
     def __init__(
@@ -148,6 +186,8 @@ class Drama3TTSClient:
         voice_prompt: str = "",
         model: str | None = None,
         seed_offset: int = 0,
+        emotion_intensity: int = 0,
+        is_narrator: bool = False,
     ) -> bytes:
         clean_text = (text or "").strip()
         if not clean_text:
@@ -157,14 +197,21 @@ class Drama3TTSClient:
             model_dir = await self._ensure_ready_model(client)
             binding = await self._resolve_binding(client, voice_id)
             seed = _stable_voice_seed(voice_id or voice_prompt, seed_offset)
+            direction, temperature, top_p = _drama3_delivery_params(
+                style,
+                emotion_intensity=emotion_intensity,
+                is_narrator=is_narrator,
+            )
 
             if binding is not None:
                 payload: dict[str, Any] = {
                     "mode": "tts",
                     "text": clean_text,
-                    "direction": (style or "").strip(),
+                    "direction": direction,
                     "model": model_dir,
                     "seed": seed,
+                    "temperature": temperature,
+                    "top_p": top_p,
                     "automatic_length": True,
                     "silence_retry": True,
                     "voice_bindings": [binding],
@@ -174,9 +221,11 @@ class Drama3TTSClient:
                     "mode": "design",
                     "voice_description": voice_prompt.strip(),
                     "text": clean_text,
-                    "direction": (style or "").strip(),
+                    "direction": direction,
                     "model": model_dir,
                     "seed": seed,
+                    "temperature": temperature,
+                    "top_p": top_p,
                     "automatic_length": True,
                     "silence_retry": True,
                 }
@@ -184,9 +233,11 @@ class Drama3TTSClient:
                 payload = {
                     "mode": "tts",
                     "text": clean_text,
-                    "direction": (style or "").strip(),
+                    "direction": direction,
                     "model": model_dir,
                     "seed": seed,
+                    "temperature": temperature,
+                    "top_p": top_p,
                     "automatic_length": True,
                     "silence_retry": True,
                 }

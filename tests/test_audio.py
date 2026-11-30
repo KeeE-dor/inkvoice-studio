@@ -238,3 +238,41 @@ def test_same_speaker_merging_and_voice_batch_ordering():
         ["l7"],
         ["l8"],
     ]
+
+
+def test_emotion_intensity_params_and_inner_thought_sfx():
+    from inkvoice.audio.processor import apply_inner_thought_sfx_wav
+    from inkvoice.tts.drama3_tts import _drama3_delivery_params
+    from inkvoice.tts.synthesizer import group_lines_for_same_speaker
+
+    # 1. Drama 3 分级采样温度与 direction 柔化
+    d0, t0, p0 = _drama3_delivery_params("furious demanding", emotion_intensity=0, is_narrator=False)
+    assert d0 == ""
+    assert t0 <= 0.65 and p0 <= 0.78
+
+    d1, t1, p1 = _drama3_delivery_params("furious warm teasing", emotion_intensity=1, is_narrator=False)
+    assert "furious" not in d1.lower()
+    assert "warm teasing" in d1.lower()
+    assert t0 < t1 < 0.75
+
+    d2, t2, p2 = _drama3_delivery_params("furious battle cry", emotion_intensity=2, is_narrator=False)
+    assert "furious battle cry" in d2.lower()
+    assert t2 > t1
+
+    # 2. 心理独白与高潮句不与普通句合并
+    lines = [
+        {"id": "a1", "chapter_id": "ch1", "line_index": 0, "speaker_name": "女主", "voice_id": "v1", "tts_text": "你好。", "emotion_intensity": 0, "is_thought": 0},
+        {"id": "a2", "chapter_id": "ch1", "line_index": 1, "speaker_name": "女主", "voice_id": "v1", "tts_text": "心里想的话。", "emotion_intensity": 0, "is_thought": 1},
+        {"id": "a3", "chapter_id": "ch1", "line_index": 2, "speaker_name": "女主", "voice_id": "v1", "tts_text": "给我住手！", "emotion_intensity": 2, "is_thought": 0},
+    ]
+    groups = group_lines_for_same_speaker(lines, relax_style=True)
+    assert [[x["id"] for x in g] for g in groups] == [["a1"], ["a2"], ["a3"]]
+
+    # 3. 心理独白无损音效输出合法 WAV 且含柔和混响尾音
+    dry = _make_sine_wav_bytes(duration_ms=400)
+    wet = apply_inner_thought_sfx_wav(dry)
+    assert wet[:4] == b"RIFF"
+    assert wet != dry
+    with wave.open(io.BytesIO(wet), "rb") as wf:
+        wet_ms = int((wf.getnframes() / wf.getframerate()) * 1000)
+    assert wet_ms >= 550

@@ -161,16 +161,17 @@ PASS_B1_SYSTEM = """你是一位顶级的中文有声剧配音导演。你正在
      `<short pause>`, `<long pause>`, `<breath>`, `<heavy breath>`, `<sigh>`, `<laugh>`, `<chuckle>`, `<gasp>`, `<sob>`, `<cry>`, `<cough>`, `<throat-clearing>`, `<whispers>`, `<groan>`, `<grunt>`, `<tsk>`, `<snicker>`, `<pant>`
    - 例如：`"嗯……<short pause> 你真的决定好了吗？"` 或 `"<sigh> 这件事，终究还是瞒不住了。"`
    - 切忌每句话都堆砌标签！只在该有呼吸、叹气、轻笑、抽泣、顿挫的地方点睛使用，也不要编造任何非白名单音效标签（如 `<footsteps>` `<door slam>`）。
-4. **导演读法 (`style` 与 `emotion_zh`)**：
-   - `emotion_zh`：简短中文情绪标注（如：平静叙述、压抑怒火、哽咽低语、强装镇定、挑衅嘲讽）。
-   - `style`：**简短的英文表演提示（2~6 个词）**，指导 Gemini 3.8 TTS 该句的语气、语速、情绪张力，例如：
-     - `"whispering urgently"`
-     - `"cold and sarcastic, slow pace"`
-     - `"trembling, holding back tears"`
-     - `"warm and nostalgic"`
-     - `"excited and fast-paced"`
-   - **重要**：对于平静的常规旁白叙述，请把 `style` 设为 `""`（空字符串）或极简 `"calm narration"`，避免过度提示导致旁白音色飘移。
-5. **停顿时长 (`pause_after_ms`)**：
+4. **导演读法 (`style`、`emotion_zh` 与 `emotion_intensity`)**：
+   - `emotion_zh`：简短中文情绪标注（如：平静叙述、轻微调侃、压抑紧张、情绪爆发）。
+   - `emotion_intensity`（每句独立的情绪强度，整数 `0` / `1` / `2`，**必须严格克制**）：
+     - `0`（自然克制，应占全书 **~85%**）：常规旁白、日常对话、普通叙事、平缓交代剧情。此时请把 `style` 设为 `""`（空字符串）或极简词，防止过度表演导致音色前后漂移。
+     - `1`（适度有戏，占 **~12%**）：有明显情绪起伏的台词（争执、委屈、紧张、调侃、惊喜、轻声安慰），`style` 给 2~4 个温和英文词（如 `"gentle and warm"`, `"slightly teasing"`, `"tense whisper"`）。
+     - `2`（激烈爆发，仅占 **1~3%**）：只用于真正情绪积累到顶点的战斗怒吼、崩溃痛哭、震撼反转或生死对峙！日常/轻松小说整章都可以没有 `2`。
+   - `style`：简短英文表演提示（2~6 个词）或空字符串 `""`；请结合本章 `scene_mood` 控制烈度，切忌把日常对话写成舞台腔 `furious`/`dramatic`。
+5. **角色心理活动 / 内心独白 (`is_thought`)**：
+   - 当原文出现明确的**角色心理活动、内心独白、内心吐槽**（如括号内心话 `（……）`、心想/暗道/默念、角色脑海中的自言自语），请直接把 `speaker` 设为**该角色本人**（不要给旁白），并将 `is_thought` 设为 `true`（`emotion_intensity` 通常为 `0` 或 `1`）。
+   - **严格区分**：第一人称小说里的客观动作与环境叙述（如“我推开门走了进去，店里空无一人”）属于普通叙事，`is_thought` 必须为 `false`，切勿把整段第一人称旁白都标为心理活动！
+6. **停顿时长 (`pause_after_ms`)**：
    - 同一角色连贯台词：`150~250`；旁白与对话切换：`280~420`；段落收尾：`500~800`；若原文出现空行/分隔符（如 `***`、`---`）或明显时间/地点转场，请设为 `1000~1400`。
 
 请严格输出合法 JSON 对象：
@@ -182,6 +183,8 @@ PASS_B1_SYSTEM = """你是一位顶级的中文有声剧配音导演。你正在
       "tts_text": "用于 TTS 朗读的文本（含适量英文行内标签）",
       "emotion_zh": "中文情绪标签",
       "style": "short English delivery style or empty string",
+      "emotion_intensity": 0,
+      "is_thought": false,
       "pause_after_ms": 350
     }
   ]
@@ -224,7 +227,7 @@ PASS_B2_SYSTEM = """你是一位严苛的中文有声剧审校导演。你将收
 1. **说话人归属错误**：把明显是某角色的台词误标为“旁白”，或把“他冷冷说道”这类叙述误标为角色。
 2. **对话+动作未拆开**：如果某一条 `tts_text` 里同时包含角色的台词和“某某说道/笑了笑”等旁白描述，必须拆分成一条角色台词 + 一条旁白。
 3. **非白名单或过度标签**：确保 `<...>` 仅限标准人声动作标签（如 `<sigh>`, `<laugh>`, `<chuckle>`, `<gasp>`, `<breath>`, `<short pause>`, `<long pause>`, `<sob>`, `<whispers>`），不得出现中文标签或环境音效标签。
-4. **`style` 简短合规**：确保 `style` 为简短英文（2~6词）或空串，禁止长篇人物小传。
+4. **`style`、`emotion_intensity` 与 `is_thought` 合规**：确保 `style` 为简短英文（2~6词）或空串；确保日常/平淡台词的 `emotion_intensity` 为 `0`，切勿滥用 `2`；保留并核对 `is_thought`（仅真正角色内心独白为 `true`，旁白与客观叙事必须为 `false`）。
 5. **绝对禁止删减台词或改动原意**。
 
 输入是什么结构，修正后请原样返回相同结构的 JSON：
