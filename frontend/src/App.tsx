@@ -85,6 +85,7 @@ export function App() {
   const [jobLogs, setJobLogs] = useState<{ time: string; message: string }[]>([]);
   const [jobLogOpen, setJobLogOpen] = useState(false);
   const unsubRef = useRef<(() => void) | null>(null);
+  const activeJobIdRef = useRef<string | null>(null);
   const lastLiveRefreshRef = useRef<number>(0);
 
   const [playlist, setPlaylist] = useState<PlayTrack[]>([]);
@@ -161,8 +162,9 @@ export function App() {
     });
   };
 
-  const handleTrackJob = (job: JobStatus, onDone?: () => void) => {
+  const handleTrackJob = useCallback((job: JobStatus, onDone?: () => void) => {
     unsubRef.current?.();
+    activeJobIdRef.current = job.id;
     setActiveJob(job);
     setJobLogs([]);
     appendJobLog(job.message);
@@ -183,6 +185,7 @@ export function App() {
         }
       },
       (finalJob) => {
+        activeJobIdRef.current = null;
         setActiveJob(finalJob);
         appendJobLog(finalJob.message);
         onDone?.();
@@ -191,7 +194,27 @@ export function App() {
         }
       }
     );
-  };
+  }, [currentProjectId, loadCurrentProject]);
+
+  useEffect(() => {
+    if (!currentProjectId) {
+      unsubRef.current?.();
+      activeJobIdRef.current = null;
+      setActiveJob(null);
+      return;
+    }
+    let cancelled = false;
+    api.listJobs(currentProjectId).then((res) => {
+      if (cancelled) return;
+      const running = (res.jobs || []).find((j) => j.status === 'running');
+      if (running && activeJobIdRef.current !== running.id) {
+        handleTrackJob(running, () => loadCurrentProject(currentProjectId));
+      }
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [currentProjectId, handleTrackJob, loadCurrentProject]);
 
   const handlePlayAudio = (track: PlayTrack) => {
     setPlaylist([track]);

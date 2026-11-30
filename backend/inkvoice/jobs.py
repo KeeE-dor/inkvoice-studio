@@ -91,6 +91,10 @@ class JobManager:
         self._tasks[job_id] = task
         return job
 
+    def is_active(self, job_id: str) -> bool:
+        task = self._tasks.get(job_id)
+        return bool(task and not task.done())
+
     def cancel_job(self, job_id: str) -> dict[str, Any] | None:
         ev = self._cancels.get(job_id)
         if ev:

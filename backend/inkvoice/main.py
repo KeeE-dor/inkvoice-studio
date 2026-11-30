@@ -59,7 +59,15 @@ def health() -> dict:
 
 @app.get("/api/jobs")
 def list_jobs(project_id: str | None = None) -> dict:
-    return {"jobs": db.list_jobs(project_id=project_id)}
+    jobs = db.list_jobs(project_id=project_id)
+    cleaned: list[dict] = []
+    for j in jobs:
+        if j.get("status") == "running" and not job_manager.is_active(j["id"]):
+            updated = db.update_job(j["id"], status="cancelled", message="服务已重启，任务已中断")
+            cleaned.append(updated or j)
+        else:
+            cleaned.append(j)
+    return {"jobs": cleaned}
 
 
 @app.get("/api/jobs/{job_id}")

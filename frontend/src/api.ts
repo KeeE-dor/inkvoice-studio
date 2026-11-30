@@ -323,6 +323,11 @@ export const api = {
   listExports: (projectId: string) =>
     requestJSON<{ files: ExportFile[] }>(`/api/projects/${projectId}/exports`),
 
+  listJobs: (projectId?: string) =>
+    requestJSON<{ jobs: JobStatus[] }>(
+      projectId ? `/api/jobs?project_id=${encodeURIComponent(projectId)}` : '/api/jobs'
+    ),
+
   cancelJob: (jobId: string) =>
     requestJSON<{ job: JobStatus }>(`/api/jobs/${jobId}/cancel`, { method: 'POST' }),
 
