@@ -187,6 +187,7 @@ class Drama3TTSClient:
         model: str | None = None,
         seed_offset: int = 0,
         emotion_intensity: int = 0,
+        emotion_zh: str = "",
         is_narrator: bool = False,
     ) -> bytes:
         clean_text = (text or "").strip()

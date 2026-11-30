@@ -101,6 +101,7 @@ async def synthesize_single_line(line_id: str) -> dict[str, Any]:
         }
         if getattr(client, "supports_emotion_intensity", False):
             kw["emotion_intensity"] = eff_intensity
+            kw["emotion_zh"] = (line.get("emotion_zh") or "").strip()
             kw["is_narrator"] = is_narrator
         return kw
 
@@ -446,6 +447,7 @@ async def synthesize_project_chapters(
         voice_prompt: str,
         seed_offset: int = 0,
         emotion_intensity: int = 0,
+        emotion_zh: str = "",
         is_narrator: bool = False,
     ) -> bytes:
         spoken = normalize_tts_for_speech(text)
@@ -463,6 +465,7 @@ async def synthesize_project_chapters(
                 kwargs["seed_offset"] = seed_offset
             if getattr(client, "supports_emotion_intensity", False):
                 kwargs["emotion_intensity"] = emotion_intensity
+                kwargs["emotion_zh"] = emotion_zh
                 kwargs["is_narrator"] = is_narrator
             return await client.synthesize_line(**kwargs)
 
@@ -482,6 +485,7 @@ async def synthesize_project_chapters(
             eff_style = _effective_style(ln)
             is_narrator = (ln.get("speaker_name") or "").strip() == "旁白"
             eff_int = _effective_intensity(ln)
+            eff_emo_zh = (ln.get("emotion_zh") or "").strip()
             try:
                 wav_bytes = await _call_synth_line(
                     text=ln["tts_text"],
@@ -489,6 +493,7 @@ async def synthesize_project_chapters(
                     style=eff_style,
                     voice_prompt=ln.get("voice_prompt", ""),
                     emotion_intensity=eff_int,
+                    emotion_zh=eff_emo_zh,
                     is_narrator=is_narrator,
                 )
                 duration_ms, warn = check_audio_qc(wav_bytes, ln["tts_text"])
@@ -501,6 +506,7 @@ async def synthesize_project_chapters(
                         voice_prompt=ln.get("voice_prompt", ""),
                         seed_offset=1,
                         emotion_intensity=eff_int,
+                        emotion_zh=eff_emo_zh,
                         is_narrator=is_narrator,
                     )
                     r_dur, r_warn = check_audio_qc(retry_bytes, ln["tts_text"])
@@ -534,6 +540,7 @@ async def synthesize_project_chapters(
         eff_style = next((s for ln in group if (s := _effective_style(ln).strip())), "")
         is_narrator = (first.get("speaker_name") or "").strip() == "旁白"
         eff_int = max(_effective_intensity(ln) for ln in group)
+        eff_emo_zh = next((e for ln in group if (e := (ln.get("emotion_zh") or "").strip())), "")
         combined_text = "\n".join((ln.get("tts_text") or "").strip() for ln in group if (ln.get("tts_text") or "").strip())
         fallback_needed = False
         async with sem:
@@ -546,6 +553,7 @@ async def synthesize_project_chapters(
                     style=eff_style,
                     voice_prompt=first.get("voice_prompt", ""),
                     emotion_intensity=eff_int,
+                    emotion_zh=eff_emo_zh,
                     is_narrator=is_narrator,
                 )
                 duration_ms, warn = check_audio_qc(wav_bytes, combined_text)
@@ -557,6 +565,7 @@ async def synthesize_project_chapters(
                         voice_prompt=first.get("voice_prompt", ""),
                         seed_offset=1,
                         emotion_intensity=eff_int,
+                        emotion_zh=eff_emo_zh,
                         is_narrator=is_narrator,
                     )
                     r_dur, r_warn = check_audio_qc(retry_bytes, combined_text)

@@ -304,6 +304,7 @@ class OpenAICompatibleTTSClient:
         voice_prompt: str = "",
         model: str | None = None,
         emotion_intensity: int | None = None,
+        emotion_zh: str = "",
         is_narrator: bool = False,
     ) -> bytes:
         prepared = self._prepare_text(text)
@@ -332,8 +333,11 @@ class OpenAICompatibleTTSClient:
                 else:
                     extra_params = {"emo_alpha": 1.0, "temperature": 0.82, "top_p": 0.86}
 
-        if emotion_intensity is not None and is_local:
-            instructions = (eff_style or "").strip()
+        if emotion_intensity is not None and (is_local or any("indextts" in m.lower() for m in target_models)):
+            # 传给 IndexTTS QwenEmotion 统一使用中文：1/2 档优先传中文情绪标注，0 档或无标注时留空由服务端自动取中文台词原文
+            level = max(0, min(2, int(emotion_intensity)))
+            zh_emo = (emotion_zh or "").strip()
+            instructions = zh_emo if (not is_narrator and level >= 1 and zh_emo) else ""
         else:
             instructions = _build_instructions(eff_style, voice_prompt)
 
