@@ -196,3 +196,45 @@ def test_scene_break_pause_preserved_and_concat_wav():
     with wave.open(io.BytesIO(merged), "rb") as wf:
         dur_ms = int((wf.getnframes() / wf.getframerate()) * 1000)
     assert dur_ms >= 650
+
+
+def test_same_speaker_merging_and_voice_batch_ordering():
+    from inkvoice.tts.synthesizer import (
+        group_lines_for_same_speaker,
+        order_batches_by_voice_per_chapter,
+    )
+
+    lines = [
+        {"id": "l1", "chapter_id": "ch1", "line_index": 0, "speaker_name": "旁白", "voice_id": "v_nar", "tts_text": "第一句旁白。", "style": "平静", "pause_after_ms": 300},
+        {"id": "l2", "chapter_id": "ch1", "line_index": 1, "speaker_name": "旁白", "voice_id": "v_nar", "tts_text": "第二句旁白。", "style": "低沉", "pause_after_ms": 1100},
+        # l2 有 1100ms 场景切换停顿，不能与 l3 合并
+        {"id": "l3", "chapter_id": "ch1", "line_index": 2, "speaker_name": "旁白", "voice_id": "v_nar", "tts_text": "场景切换后的旁白。", "style": "平静", "pause_after_ms": 300},
+        {"id": "l4", "chapter_id": "ch1", "line_index": 3, "speaker_name": "女主", "voice_id": "v_f", "tts_text": "喂，你等等！", "style": "急切", "pause_after_ms": 200},
+        # 同角色相邻句，style 不同但 relax_style=True 应合并
+        {"id": "l5", "chapter_id": "ch1", "line_index": 4, "speaker_name": "女主", "voice_id": "v_f", "tts_text": "我还有话要说。", "style": "轻声", "pause_after_ms": 300},
+        {"id": "l6", "chapter_id": "ch1", "line_index": 5, "speaker_name": "旁白", "voice_id": "v_nar", "tts_text": "她停下脚步。", "style": "", "pause_after_ms": 300},
+        {"id": "l7", "chapter_id": "ch2", "line_index": 0, "speaker_name": "男主", "voice_id": "v_m", "tts_text": "第二章开场。", "style": "", "pause_after_ms": 300},
+        {"id": "l8", "chapter_id": "ch2", "line_index": 1, "speaker_name": "旁白", "voice_id": "v_nar", "tts_text": "第二章旁白。", "style": "", "pause_after_ms": 300},
+    ]
+
+    groups = group_lines_for_same_speaker(lines, relax_style=True)
+    # 预期：[l1,l2], [l3], [l4,l5], [l6], [l7], [l8]
+    assert [[ln["id"] for ln in g] for g in groups] == [
+        ["l1", "l2"],
+        ["l3"],
+        ["l4", "l5"],
+        ["l6"],
+        ["l7"],
+        ["l8"],
+    ]
+
+    ordered = order_batches_by_voice_per_chapter(groups)
+    # ch1 必须在 ch2 之前；ch1 内 v_nar (3批) 聚在一起先执行，再 v_f (1批)
+    assert [[ln["id"] for ln in g] for g in ordered] == [
+        ["l1", "l2"],
+        ["l3"],
+        ["l6"],
+        ["l4", "l5"],
+        ["l7"],
+        ["l8"],
+    ]

@@ -179,12 +179,13 @@ def _format_eta(completed: int, total: int, elapsed_s: float) -> str:
 def group_lines_for_same_speaker(
     lines: list[dict[str, Any]],
     *,
-    max_chars: int = 160,
-    max_lines: int = 4,
-    narrator_max_chars: int = 280,
-    narrator_max_lines: int = 8,
+    max_chars: int = 240,
+    max_lines: int = 6,
+    narrator_max_chars: int = 360,
+    narrator_max_lines: int = 10,
+    relax_style: bool = False,
 ) -> list[list[dict[str, Any]]]:
-    """将同章且编号严格相邻的同角色短句合并（旁白放宽 style 差异以保持整段声线连贯）。"""
+    """将同章且编号严格相邻的同角色连句合并（不跨越场景切换停顿），减少 TTS 请求次数。"""
     groups: list[list[dict[str, Any]]] = []
     cur: list[dict[str, Any]] = []
     cur_chars = 0
@@ -195,12 +196,13 @@ def group_lines_for_same_speaker(
             prev = cur[-1]
             same_chapter = prev["chapter_id"] == ln["chapter_id"]
             contiguous = int(ln.get("line_index", -1)) == int(prev.get("line_index", -1)) + 1
+            no_scene_break = int(prev.get("pause_after_ms") or 0) < 900
             same_voice = (prev.get("voice_id") or "Charon").strip() == (ln.get("voice_id") or "Charon").strip()
             both_narrator = (
                 (prev.get("speaker_name") or "").strip() == "旁白"
                 and (ln.get("speaker_name") or "").strip() == "旁白"
             )
-            same_style = both_narrator or (
+            same_style = both_narrator or relax_style or (
                 (prev.get("style") or "").strip().lower() == (ln.get("style") or "").strip().lower()
             )
             same_prompt = (prev.get("voice_prompt") or "").strip() == (ln.get("voice_prompt") or "").strip()
@@ -209,6 +211,7 @@ def group_lines_for_same_speaker(
             can_merge = (
                 same_chapter
                 and contiguous
+                and no_scene_break
                 and same_voice
                 and same_style
                 and same_prompt
@@ -230,6 +233,52 @@ def group_lines_for_same_speaker(
     if cur:
         groups.append(cur)
     return groups
+
+
+def order_batches_by_voice_per_chapter(
+    batches: list[list[dict[str, Any]]],
+) -> list[list[dict[str, Any]]]:
+    """在保持章节顺序不变的前提下，将章内单角色批次按音色聚类执行。
+
+    这样 Drama 3 等本地引擎可连续命中同一参考音的 prefill 缓存与 GPU 专家缓存，
+    且不影响最终按 line_index 顺序拼装与导出。
+    """
+    if len(batches) <= 1:
+        return batches
+
+    chapter_order: list[str] = []
+    by_chapter: dict[str, list[list[dict[str, Any]]]] = {}
+    for batch in batches:
+        if not batch:
+            continue
+        ch_id = str(batch[0].get("chapter_id") or "")
+        if ch_id not in by_chapter:
+            chapter_order.append(ch_id)
+            by_chapter[ch_id] = []
+        by_chapter[ch_id].append(batch)
+
+    ordered: list[list[dict[str, Any]]] = []
+    for ch_id in chapter_order:
+        ch_batches = by_chapter[ch_id]
+        voice_order: list[tuple[str, str]] = []
+        by_voice: dict[tuple[str, str], list[list[dict[str, Any]]]] = {}
+        for batch in ch_batches:
+            first = batch[0]
+            key = (
+                (first.get("voice_id") or "Charon").strip(),
+                (first.get("voice_prompt") or "").strip(),
+            )
+            if key not in by_voice:
+                voice_order.append(key)
+                by_voice[key] = []
+            by_voice[key].append(batch)
+
+        # 优先合成出现频次最高的音色（通常为旁白与主角），同频次按首次出现顺序
+        voice_order.sort(key=lambda k: -len(by_voice[k]))
+        for key in voice_order:
+            ordered.extend(by_voice[key])
+
+    return ordered
 
 
 def _should_retry_qc(client: Any, warn: str) -> bool:
@@ -329,25 +378,31 @@ async def synthesize_project_chapters(
     max_speakers = max(2, int(getattr(client, "max_multi_speaker_voices", 2)))
     batch_max_chars = 320 if provider == "drama3" else 850
     batch_max_lines = 4 if provider == "drama3" else 12
-    same_speaker_max_chars = 160 if provider == "drama3" else 220
-    batches = (
-        group_lines_for_multi_speaker(
+    same_speaker_max_chars = 240 if provider == "drama3" else 260
+    narrator_max_chars = 360 if provider == "drama3" else 420
+    if use_multi_speaker:
+        batches = group_lines_for_multi_speaker(
             target_lines,
             max_chars=batch_max_chars,
             max_lines=batch_max_lines,
             max_speakers=max_speakers,
         )
-        if use_multi_speaker
-        else group_lines_for_same_speaker(
+    else:
+        batches = group_lines_for_same_speaker(
             target_lines,
             max_chars=same_speaker_max_chars,
-            max_lines=4,
+            max_lines=6,
+            narrator_max_chars=narrator_max_chars,
+            narrator_max_lines=10,
+            relax_style=True,
         )
-    )
+        batches = order_batches_by_voice_per_chapter(batches)
     if use_multi_speaker and len(batches) < total:
         mode_hint = f"，已启用多角色打包（{len(batches)} 次请求）"
     elif not use_multi_speaker and len(batches) < total:
-        mode_hint = f"，已合并相邻同角色短句（{len(batches)} 次请求）"
+        mode_hint = f"，已按音色分组并合并同角色连句（{len(batches)} 次请求）"
+    elif not use_multi_speaker and len(batches) > 1:
+        mode_hint = f"，已按音色分组合成（{len(batches)} 次请求）"
     else:
         mode_hint = ""
     await _emit(progress_cb, 0, total, f"开始批量配音合成（共 {total} 句，并发 {concurrency}{mode_hint}）...")
@@ -376,7 +431,7 @@ async def synthesize_project_chapters(
         seed_offset: int = 0,
     ) -> bytes:
         spoken = normalize_tts_for_speech(text)
-        max_seg_chars = 180 if provider == "drama3" else 350
+        max_seg_chars = 380 if provider == "drama3" else 450
         segments = split_long_tts_text(spoken, max_chars=max_seg_chars)
 
         async def _invoke(seg_text: str) -> bytes:
@@ -449,7 +504,7 @@ async def synthesize_project_chapters(
             return
         first = group[0]
         voice_id = first.get("voice_id") or "Charon"
-        eff_style = _effective_style(first)
+        eff_style = next((s for ln in group if (s := _effective_style(ln).strip())), "")
         combined_text = "\n".join((ln.get("tts_text") or "").strip() for ln in group if (ln.get("tts_text") or "").strip())
         fallback_needed = False
         async with sem:
