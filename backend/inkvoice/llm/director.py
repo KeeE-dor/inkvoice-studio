@@ -326,7 +326,6 @@ async def direct_chapters(
                 except (TypeError, ValueError):
                     raw_int = 0
                 emotion_intensity = max(0, min(2, raw_int))
-                is_thought = 1 if (bool(item.get("is_thought")) and spk_name != "旁白") else 0
                 if spk_name == "旁白" and emotion_intensity > 1:
                     emotion_intensity = 1
                 chapter_lines.append(
@@ -338,7 +337,7 @@ async def direct_chapters(
                         "emotion_zh": str(item.get("emotion_zh") or "").strip()[:40],
                         "style": sanitize_style(str(item.get("style") or "")),
                         "emotion_intensity": emotion_intensity,
-                        "is_thought": is_thought,
+                        "is_thought": 0,
                         "pause_after_ms": pause_ms,
                         "qc_warning": warn_msg if li_idx == 0 and warn_msg else "",
                     }
