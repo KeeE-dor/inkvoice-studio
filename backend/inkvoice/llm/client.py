@@ -251,15 +251,35 @@ class OpenAICompatibleClient:
 
                         stream = await self.client.chat.completions.create(**kwargs)
                         parts: list[str] = []
+                        reasoning_parts: list[str] = []
                         async for chunk in stream:
                             choices = getattr(chunk, "choices", None)
                             if not choices:
                                 continue
                             delta = getattr(choices[0], "delta", None)
-                            piece = getattr(delta, "content", None) if delta else None
+                            if not delta:
+                                continue
+                            piece = getattr(delta, "content", None)
                             if piece:
                                 parts.append(piece)
+                            r_piece = getattr(delta, "reasoning_content", None)
+                            if r_piece:
+                                reasoning_parts.append(r_piece)
                         content = "".join(parts)
+                        if not content.strip():
+                            if reasoning_parts:
+                                try:
+                                    result = extract_json_payload("".join(reasoning_parts))
+                                    self.last_used_model = current_model
+                                    logger.info("LLM 从 reasoning_content 解析成功 model=%s", current_model)
+                                    return result
+                                except Exception:
+                                    pass
+                            if use_json_format and self.json_mode == "auto":
+                                use_json_format = False
+                            raise ValueError(
+                                f"模型返回空内容 (reasoning={sum(len(x) for x in reasoning_parts)}字，可能与 json_object 模式或 max_tokens={max_tokens} 不兼容)"
+                            )
                         result = extract_json_payload(content)
                         self.last_used_model = current_model
                         logger.info("LLM 响应成功 model=%s chars=%d", current_model, len(content))
