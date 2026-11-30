@@ -601,6 +601,7 @@ export const CastStudio: React.FC<Props> = ({
                           ))}
                           {customVoicePool
                             .filter((cv) => !indexttsVoices.some((iv) => iv.id === cv))
+                            .filter((cv) => indexttsVoices.length === 0 || !/^[0-9a-f]{8}-/i.test(cv))
                             .map((cv) => (
                               <option key={`custom-${cv}`} value={cv}>
                                 {cv}
