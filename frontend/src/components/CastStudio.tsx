@@ -679,7 +679,7 @@ export const CastStudio: React.FC<Props> = ({
                       onChange={(e) =>
                         setAuditionTexts((prev) => ({ ...prev, [ch.id]: e.target.value }))
                       }
-                      placeholder="输入中文试音台词..."
+                      placeholder="直接点试音播参考原声（无本地原声时用此台词合成）"
                       className="flex-1 rounded-lg border border-stone-200 px-2.5 py-1 text-xs focus:border-amber-500 focus:outline-none"
                     />
                     <button
@@ -690,7 +690,7 @@ export const CastStudio: React.FC<Props> = ({
                       {auditioningId === ch.id ? (
                         <Loader2 className="h-3 w-3 animate-spin" />
                       ) : (
-                        <Mic className="h-3 w-3" />
+                        <Play className="h-3 w-3" />
                       )}
                       试音
                     </button>

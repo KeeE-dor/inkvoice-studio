@@ -134,9 +134,25 @@ async def design_character_voice(character_id: str, body: DesignVoiceRequest | N
 
 @router.post("/characters/{character_id}/audition")
 async def audition_character(character_id: str, body: AuditionRequest) -> dict:
+    from urllib.parse import quote
+    from inkvoice.routers.audio import find_local_voice_ref_file
+
     ch = db.get_character(character_id)
     if not ch:
         raise HTTPException(status_code=404, detail="角色不存在")
+
+    voice_id = (ch.get("voice_id") or "").strip()
+    # 优先直接播放本地参考音色原声，免去等待 TTS 实时生成
+    if voice_id and find_local_voice_ref_file(voice_id) is not None:
+        return {
+            "audio_url": f"/api/audio/voice-ref/{quote(voice_id, safe='')}?t={db.new_id()}",
+            "source": "reference",
+        }
+    if ch.get("sample_audio_path") and Path(ch["sample_audio_path"]).is_file():
+        return {
+            "audio_url": f"/api/audio/sample/{character_id}?kind=sample&t={db.new_id()}",
+            "source": "sample",
+        }
 
     p_dir = db.project_dir(ch["project_id"])
     audition_path = p_dir / "samples" / f"{ch['id']}_audition.wav"
@@ -146,7 +162,7 @@ async def audition_character(character_id: str, body: AuditionRequest) -> dict:
         client, _ = build_tts_client_from_settings()
         wav_bytes = await client.synthesize_line(
             text=body.text,
-            voice_id=ch.get("voice_id") or "Charon",
+            voice_id=voice_id or "Charon",
             style=body.style,
             voice_prompt=ch.get("voice_prompt", ""),
         )

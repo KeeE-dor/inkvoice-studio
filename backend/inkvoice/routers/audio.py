@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from inkvoice import db
 from inkvoice.audio.exporter import export_project, list_exported_files
 from inkvoice.audio.processor import apply_inner_thought_sfx_wav
+from inkvoice.config import BASE_DIR
 from inkvoice.jobs import job_manager
 from inkvoice.llm.analyzer import analyze_project
 from inkvoice.llm.director import direct_chapters
@@ -57,6 +58,47 @@ def get_line_audio(line_id: str):
             processed = apply_inner_thought_sfx_wav(ap.read_bytes())
             return Response(content=processed, media_type="audio/wav")
     return FileResponse(ap, media_type="audio/wav")
+
+
+_REF_AUDIO_EXTS = (".wav", ".mp3", ".flac", ".ogg", ".m4a")
+_REF_MEDIA_TYPES = {
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".flac": "audio/flac",
+    ".ogg": "audio/ogg",
+    ".m4a": "audio/mp4",
+}
+
+
+def find_local_voice_ref_file(voice_id: str) -> Path | None:
+    """查找本地参考音色库（IndexTTS voices/ 与 Drama 3 ui_data/voices/）中的原始参考音频。"""
+    vid = (voice_id or "").strip()
+    if not vid or "/" in vid or "\\" in vid or ".." in vid:
+        return None
+
+    idx_dir = BASE_DIR / "index-tts" / "voices"
+    if idx_dir.is_dir():
+        for ext in _REF_AUDIO_EXTS:
+            cand = idx_dir / f"{vid}{ext}"
+            if cand.is_file():
+                return cand
+
+    d3_dir = BASE_DIR / "drama3-studio" / "Drama3 Windows NVIDIA" / "ui_data" / "voices" / vid
+    if d3_dir.is_dir():
+        for ext in _REF_AUDIO_EXTS:
+            matches = sorted(d3_dir.glob(f"*{ext}"))
+            if matches and matches[0].is_file():
+                return matches[0]
+    return None
+
+
+@router.get("/audio/voice-ref/{voice_id}")
+def get_voice_ref_audio(voice_id: str):
+    ref_path = find_local_voice_ref_file(voice_id)
+    if not ref_path:
+        raise HTTPException(status_code=404, detail="未找到该音色的本地参考音频")
+    media_type = _REF_MEDIA_TYPES.get(ref_path.suffix.lower(), "audio/wav")
+    return FileResponse(ref_path, media_type=media_type)
 
 
 @router.get("/audio/sample/{character_id}")
