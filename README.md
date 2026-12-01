@@ -21,20 +21,23 @@
 
 ### Windows 一键启动
 
-双击根目录的 [`start.bat`](start.bat)，脚本会按当前配置的 TTS 引擎自动拉起对应的本地服务（Drama 3 Studio `8879` 端口或 IndexTTS-2.5 `7861` 端口），并寻找空闲端口启动墨声工坊后打开浏览器。
+双击根目录的 [`start.bat`](start.bat)，脚本会按当前配置的 TTS 引擎自动拉起对应的本地服务（Drama 3 Studio `8879` 端口或 IndexTTS-2.5 `7861` 端口），并默认以**独立桌面软件窗口**启动墨声工坊。  
+如需改用浏览器打开，可运行 `start.bat --browser` 或 `uv run python -m inkvoice.launcher --browser`。
 
 ### 命令行手动运行
 
 ```bash
 # 1. 安装后端依赖
-uv sync
+uv sync --extra dev
 
 # 2. 构建前端页面
 cd frontend && npm install && npm run build && cd ..
 
-# 3. 启动服务（默认从 18765 端口起自动顺延）
+# 3. 启动桌面端（默认从 18765 端口起自动顺延）
 uv run python -m inkvoice.launcher
-# 或指定端口且不自动打开浏览器
+# 改为浏览器打开
+uv run python -m inkvoice.launcher --browser
+# 仅启动后台服务，不打开界面
 uv run python -m inkvoice.launcher --port 18765 --no-browser
 ```
 
