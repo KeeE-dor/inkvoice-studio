@@ -254,7 +254,7 @@ async def direct_chapters(
                     synopsis=ch.get("synopsis", ""),
                     scene_mood=ch.get("scene_mood", ""),
                     cast_list=characters,
-                    prev_lines=chapter_lines[-5:],
+                    prev_lines=chapter_lines[-15:],
                     chunk_text=chunk,
                 ),
                 temperature=0.2,
@@ -273,7 +273,7 @@ async def direct_chapters(
                         synopsis=ch.get("synopsis", ""),
                         scene_mood=ch.get("scene_mood", ""),
                         cast_list=characters,
-                        prev_lines=chapter_lines[-5:],
+                        prev_lines=chapter_lines[-15:],
                         chunk_text=chunk,
                     )
                     + f"\n\n【警告】上次输出仅覆盖了约 {int(coverage*100)}% 原文，请务必逐句覆盖全部正文，不可省略或概括！"
