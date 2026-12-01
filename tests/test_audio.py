@@ -247,7 +247,8 @@ def test_emotion_intensity_params_and_inner_thought_sfx():
 
     # 1. Drama 3 分级采样温度与 direction 柔化
     d0, t0, p0 = _drama3_delivery_params("furious demanding", emotion_intensity=0, is_narrator=False)
-    assert d0 == ""
+    assert "furious" not in d0.lower()
+    assert "keep reference voice consistent" in d0.lower()
     assert t0 <= 0.65 and p0 <= 0.78
 
     d1, t1, p1 = _drama3_delivery_params("furious warm teasing", emotion_intensity=1, is_narrator=False)
