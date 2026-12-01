@@ -448,8 +448,15 @@ async def test_bracket_detection_narrator_clamp_and_divider_filter(tmp_path, mon
     from inkvoice import db
     from inkvoice.llm.director import detect_dialogue_brackets, direct_chapters, is_non_speech_divider
 
-    hint = detect_dialogue_brackets("旁白。\n「你好啊！」\n『内心话』\n「再见！」\n于是我拉上纸门。")
+    hint = detect_dialogue_brackets(
+        '旁白。\n「你好啊！」\n『电话里传来的声音』\n“补充对话”\n【系统广播】\n〈心声〉\n「再见！」\n于是我拉上纸门。'
+    )
     assert "「…」" in hint
+    assert "『…』" in hint
+    assert "“…”" in hint
+    assert "【…】" in hint
+    assert "〈…〉" in hint
+    assert "混用多种括号" in hint
     assert "旁白" in hint
     assert is_non_speech_divider("★O★") is True
     assert is_non_speech_divider("***") is True
@@ -482,7 +489,7 @@ async def test_bracket_detection_narrator_clamp_and_divider_filter(tmp_path, mon
     monkeypatch.setattr("inkvoice.llm.director.OpenAICompatibleClient.chat_json", fake_chat_json)
     await direct_chapters(proj["id"], enable_review=False)
 
-    assert any("不在上述对话括号内" in p for p in prompts_seen)
+    assert any("成对括号/引号内" in p for p in prompts_seen)
     saved = db.list_chapter_lines(db.list_chapters(proj["id"])[0]["id"])
     # ★O★ 被过滤，只剩标题和旁白句；旁白强行压回 intensity=0、style=""，且停顿被拉长到 >=1000
     assert len(saved) == 2

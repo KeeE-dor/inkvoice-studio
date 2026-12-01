@@ -28,42 +28,62 @@ SPEECH_CHAR_RE = re.compile(r"[\u4e00-\u9fff\u3040-\u30ffA-Za-z0-9]")
 DECORATIVE_SYMBOL_RE = re.compile(r"[★☆◆◇■□●○※✦✧♡♥✿❀♪♫]+")
 PURE_DIVIDER_RE = re.compile(r"^[\s★☆◆◇■□●○※✦✧♡♥✿❀\-_=*~·\.。!！?？…—/\\|A-Za-z0-9]{1,12}$")
 
-_BRACKET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+_PRIMARY_BRACKET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("「…」", re.compile(r"「[^「」\n]{1,400}」")),
     ("『…』", re.compile(r"『[^『』\n]{1,400}』")),
     ("“…”", re.compile(r"“[^“”\n]{1,400}”")),
     ("‘…’", re.compile(r"‘[^‘’\n]{1,400}’")),
+    ('"…"', re.compile(r'"[^"\n]{1,400}"')),
+]
+
+_SECONDARY_BRACKET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("（…）", re.compile(r"（[^（）\n]{1,200}）")),
+    ("(…)", re.compile(r"\([^\(\)\n]{1,200}\)")),
     ("【…】", re.compile(r"【[^【】\n]{1,200}】")),
+    ("〈…〉", re.compile(r"〈[^〈〉\n]{1,200}〉")),
+    ("〔…〕", re.compile(r"〔[^〔〕\n]{1,200}〕")),
+    ("［…］", re.compile(r"［[^［］\n]{1,200}］")),
 ]
 
 
 def detect_dialogue_brackets(text: str) -> str:
-    """自动探测章节/小说使用的对话引号/括号样式，帮助 LLM 区分旁白与角色对话。"""
+    """自动探测章节/小说使用的多种对话引号与括号样式，帮助 LLM 区分旁白与角色对话。"""
     if not text:
         return "（未能识别括号特征，请结合上下文严谨区分旁白与对话）"
-    counts = [(label, len(pat.findall(text))) for label, pat in _BRACKET_PATTERNS]
-    primary_quotes = [(lbl, cnt) for lbl, cnt in counts[:4] if cnt >= 2]
-    other_brackets = [(lbl, cnt) for lbl, cnt in counts[4:] if cnt >= 2]
+    primary_hits = [(lbl, len(pat.findall(text))) for lbl, pat in _PRIMARY_BRACKET_PATTERNS]
+    primary_hits = [(lbl, cnt) for lbl, cnt in primary_hits if cnt >= 1]
+    secondary_hits = [(lbl, len(pat.findall(text))) for lbl, pat in _SECONDARY_BRACKET_PATTERNS]
+    secondary_hits = [(lbl, cnt) for lbl, cnt in secondary_hits if cnt >= 1]
 
-    if primary_quotes:
-        primary_quotes.sort(key=lambda x: -x[1])
-        primary_str = "、".join(f"{lbl}（{cnt}处）" for lbl, cnt in primary_quotes)
+    primary_total = sum(cnt for _, cnt in primary_hits)
+    all_hits = sorted([*primary_hits, *secondary_hits], key=lambda x: -x[1])
+
+    if primary_total >= 2:
+        primary_hits.sort(key=lambda x: -x[1])
+        primary_str = "、".join(f"{lbl}（{cnt}处）" for lbl, cnt in primary_hits)
         extra_str = (
-            f"；另有辅助括号 {'、'.join(f'{lbl}({cnt}处)' for lbl, cnt in other_brackets)}"
-            if other_brackets
+            f"；同时还检测到 {'、'.join(f'{lbl}({cnt}处)' for lbl, cnt in sorted(secondary_hits, key=lambda x: -x[1]))}"
+            if secondary_hits
+            else ""
+        )
+        multi_note = (
+            "同一章内可能同时混用多种括号标注不同场景的对话（例如普通口语、电话/传音、心声、广播/系统音）；"
+            if len(all_hits) > 1
             else ""
         )
         return (
-            f"本章检测到明显对话括号：{primary_str}{extra_str}。\n"
+            f"本章检测到多种成对引号/括号：{primary_str}{extra_str}。\n"
             "【强约束】\n"
-            "1. 凡是不在上述对话括号内的句子（哪怕包含第一人称“我”的心理活动、行为动作或描写，例如“我打算把作业写好”“于是我便咻砰！地拉上纸门”），极大概率都是「旁白」，必须标为「旁白」！\n"
-            "2. 在括号内的内容也并非 100% 都是开口对话（如拟声词、外号、特指名称、旁白中夹带的引用语仍归「旁白」），请结合语境二次分辨。"
+            f"1. {multi_note}凡是不在任何上述成对括号/引号内的句子（哪怕包含第一人称“我”的心理活动、行为动作或描写，例如“我打算把作业写好”“于是我便咻砰！地拉上纸门”），极大概率都是「旁白」，必须标为「旁白」！\n"
+            "2. 在任意括号内的内容也并非 100% 都是开口对话（如拟声词、外号、特指名称、旁白中夹带的引用语或补充注释仍归「旁白」），请结合语境二次分辨。"
         )
-    if other_brackets:
-        extra_str = "、".join(f"{lbl}（{cnt}处）" for lbl, cnt in other_brackets)
-        return f"本章未检测到常规对话引号（如「」“”），仅见 {extra_str}；请特别谨慎，仅在确认角色明确开口说话时标为角色，其余动作/心里话一律归为「旁白」。"
-    return "本章未检测到成对对话括号（「」『』“”），默认大概率为纯叙述或说明文字；除非确认为口头对话，否则均归为「旁白」。"
+    if all_hits:
+        all_str = "、".join(f"{lbl}（{cnt}处）" for lbl, cnt in all_hits)
+        return (
+            f"本章对话引号极少或仅见以下括号：{all_str}（同一章可能混用多种括号表达特殊对话或心声）。"
+            "请结合语境严谨判定：仅在确认角色明确开口或发声时标为角色，其余不在括号内或非对话的动作/心里话一律归为「旁白」。"
+        )
+    return "本章未检测到成对对话引号或括号，默认大概率为纯叙述或说明文字；除非确认为口头对话，否则均归为「旁白」。"
 
 
 def is_non_speech_divider(text: str) -> bool:
