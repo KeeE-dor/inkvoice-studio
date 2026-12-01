@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from inkvoice import db
-from inkvoice.audio.processor import concat_wav_bytes, normalize_wav_bytes
+from inkvoice.audio.processor import concat_wav_bytes, normalize_wav_bytes, split_batched_wav_by_lines
 from inkvoice.llm.director import is_non_speech_divider
 from inkvoice.tts.factory import build_tts_client_from_settings
 from inkvoice.tts.text_norm import normalize_tts_for_speech, split_long_tts_text
@@ -326,7 +326,25 @@ def _persist_group_audio(
     wav_bytes: bytes,
     duration_ms: int,
     warn: str,
+    *,
+    split_per_line: bool = False,
 ) -> None:
+    if split_per_line and len(group) > 1:
+        sliced = split_batched_wav_by_lines(wav_bytes, group)
+        if sliced and len(sliced) == len(group):
+            for ln, (part_wav, part_dur) in zip(group, sliced):
+                out_path = p_dir / "audio" / ln["chapter_id"] / f"{ln['id']}.wav"
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_bytes(part_wav)
+                db.update_script_line(
+                    ln["id"],
+                    audio_path=str(out_path),
+                    duration_ms=part_dur,
+                    synth_status="done",
+                    qc_warning=warn,
+                )
+            return
+
     first = group[0]
     out_path = p_dir / "audio" / first["chapter_id"] / f"{first['id']}.wav"
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -419,12 +437,21 @@ async def synthesize_project_chapters(
             max_speakers=max_speakers,
         )
     else:
-        # 每句独立合成 1:1 对应自己的 WAV 文件，防止多句共享音频导致前端点播错位
-        batches = order_batches_by_voice_per_chapter([[ln] for ln in target_lines])
+        batches = group_lines_for_same_speaker(
+            target_lines,
+            max_chars=same_speaker_max_chars,
+            max_lines=6,
+            narrator_max_chars=narrator_max_chars,
+            narrator_max_lines=10,
+            relax_style=True,
+        )
+        batches = order_batches_by_voice_per_chapter(batches)
     if use_multi_speaker and len(batches) < total:
         mode_hint = f"，已启用多角色打包（{len(batches)} 次请求）"
+    elif not use_multi_speaker and len(batches) < total:
+        mode_hint = f"，已按音色分组并合并同角色连句（{len(batches)} 次请求，自动切分逐句试听）"
     elif not use_multi_speaker and len(batches) > 1:
-        mode_hint = f"，已按音色分组逐句独立合成（{len(batches)} 句）"
+        mode_hint = f"，已按音色分组合成（{len(batches)} 次请求）"
     else:
         mode_hint = ""
     await _emit(progress_cb, 0, total, f"开始批量配音合成（共 {total} 句，并发 {concurrency}{mode_hint}）...")
@@ -573,7 +600,8 @@ async def synthesize_project_chapters(
         is_narrator = (first.get("speaker_name") or "").strip() == "旁白"
         eff_int = max(_effective_intensity(ln) for ln in group)
         eff_emo_zh = next((e for ln in group if (e := (ln.get("emotion_zh") or "").strip())), "")
-        combined_text = "\n".join((ln.get("tts_text") or "").strip() for ln in group if (ln.get("tts_text") or "").strip())
+        joiner = " <short pause> " if provider == "drama3" else "\n"
+        combined_text = joiner.join((ln.get("tts_text") or "").strip() for ln in group if (ln.get("tts_text") or "").strip())
         fallback_needed = False
         async with sem:
             if cancel_event and cancel_event.is_set():
@@ -604,7 +632,7 @@ async def synthesize_project_chapters(
                     if not r_warn or r_dur > duration_ms:
                         wav_bytes, duration_ms, warn = retry_bytes, r_dur, r_warn
 
-                _persist_group_audio(p_dir, group, wav_bytes, duration_ms, warn)
+                _persist_group_audio(p_dir, group, wav_bytes, duration_ms, warn, split_per_line=True)
                 if warn:
                     warnings_cnt += len(group)
                 completed += len(group)
@@ -652,7 +680,14 @@ async def synthesize_project_chapters(
                     speaker_voices=speaker_voices,
                 )
                 duration_ms, warn = check_audio_qc(wav_bytes, combined_text)
-                _persist_group_audio(p_dir, batch, wav_bytes, duration_ms, warn)
+                _persist_group_audio(
+                    p_dir,
+                    batch,
+                    wav_bytes,
+                    duration_ms,
+                    warn,
+                    split_per_line=(provider == "drama3"),
+                )
                 if warn:
                     warnings_cnt += len(batch)
                 completed += len(batch)

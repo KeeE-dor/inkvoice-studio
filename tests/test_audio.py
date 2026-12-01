@@ -277,3 +277,24 @@ def test_emotion_intensity_params_and_inner_thought_sfx():
     with wave.open(io.BytesIO(wet), "rb") as wf:
         wet_ms = int((wf.getnframes() / wf.getframerate()) * 1000)
     assert wet_ms >= 550
+
+
+def test_split_batched_wav_by_lines_creates_independent_parts():
+    from inkvoice.audio.processor import concat_wav_bytes, split_batched_wav_by_lines
+
+    w1 = _make_sine_wav_bytes(duration_ms=450)
+    w2 = _make_sine_wav_bytes(duration_ms=700)
+    w3 = _make_sine_wav_bytes(duration_ms=500)
+    batched = concat_wav_bytes([w1, w2, w3], pause_ms=300)
+
+    lines = [
+        {"id": "l1", "tts_text": "第一句短话。"},
+        {"id": "l2", "tts_text": "第二句稍微长一点的话语。"},
+        {"id": "l3", "tts_text": "第三句收尾。"},
+    ]
+    parts = split_batched_wav_by_lines(batched, lines)
+    assert parts is not None
+    assert len(parts) == 3
+    for part_bytes, part_dur in parts:
+        assert part_bytes[:4] == b"RIFF"
+        assert part_dur >= 350
