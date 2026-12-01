@@ -5,8 +5,11 @@ import {
   ChevronDown,
   ChevronUp,
   Clapperboard,
+  FolderKanban,
   Headphones,
   Loader2,
+  PanelLeftClose,
+  PanelLeftOpen,
   Rocket,
   Settings,
   Sparkles,
@@ -42,6 +45,7 @@ const STEPS: { id: StepTab; label: string; icon: React.ReactNode }[] = [
 
 export function App() {
   const [step, setStep] = useState<StepTab>('library');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [oneClickOpen, setOneClickOpen] = useState(false);
   const [settings, setSettings] = useState<AppSettings>({
@@ -296,74 +300,180 @@ export function App() {
     .map((s) => s.trim())
     .filter(Boolean);
 
+  const ttsProviderLabel =
+    settings.tts_provider === 'drama3'
+      ? 'Drama 3'
+      : settings.tts_provider === 'openai_compatible'
+      ? 'IndexTTS 2.5'
+      : settings.tts_provider === 'gemini_relay'
+      ? 'Gemini Relay'
+      : 'Gemini TTS';
+
+  const totalLineCount = chapters.reduce((acc, c) => acc + c.line_count, 0);
+  const doneLineCount = chapters.reduce((acc, c) => acc + c.done_line_count, 0);
+  const directedChapterCount = chapters.filter((c) => c.script_status === 'done' && c.line_count > 0).length;
+  const stepBadges: Record<StepTab, string> = {
+    library: projects.length > 0 ? `${projects.length}` : '',
+    cast: currentProject && characters.length > 0 ? `${characters.length}` : '',
+    script: currentProject && chapters.length > 0 ? `${directedChapterCount}/${chapters.length}` : '',
+    export: currentProject && totalLineCount > 0 ? `${doneLineCount}/${totalLineCount}` : '',
+  };
+  const activeStepMeta = STEPS.find((s) => s.id === step) || STEPS[0];
+
   return (
-    <div className="min-h-screen bg-stone-50 pb-24">
-      {/* 顶部栏 */}
-      <header className="sticky top-0 z-30 border-b border-stone-200 bg-white/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-3.5">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-600 text-base font-bold text-white shadow-xs">
+    <div className="flex h-screen w-screen overflow-hidden bg-stone-100/80 text-stone-900 select-none">
+      {/* 左侧桌面工作台导航栏 */}
+      <aside
+        className={`flex shrink-0 flex-col border-r border-stone-200 bg-white transition-all duration-200 ${
+          sidebarCollapsed ? 'w-16' : 'w-56'
+        }`}
+      >
+        {/* 品牌与折叠按钮 */}
+        <div className="flex h-12 shrink-0 items-center justify-between border-b border-stone-200 px-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-600 text-sm font-bold text-white shadow-2xs">
               墨
             </div>
-            <div>
-              <h1 className="text-base font-bold tracking-tight text-stone-900">
-                墨声工坊 <span className="text-xs font-normal text-stone-400">InkVoice Studio</span>
-              </h1>
-              <p className="text-[11px] text-stone-500">
-                {currentProject ? `当前作品：《${currentProject.title}》` : '中文小说多角色 AI 有声书工作台'}
-              </p>
+            {!sidebarCollapsed && (
+              <div className="min-w-0">
+                <div className="truncate text-sm font-bold tracking-tight text-stone-900">墨声工坊</div>
+                <div className="truncate text-[10px] text-stone-400">InkVoice Desktop</div>
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed((v) => !v)}
+            className="rounded-lg p-1 text-stone-400 hover:bg-stone-100 hover:text-stone-700"
+            title={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'}
+          >
+            {sidebarCollapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+          </button>
+        </div>
+
+        {/* 全局快速切换作品 */}
+        {!sidebarCollapsed && (
+          <div className="border-b border-stone-200/80 px-3 py-2.5">
+            <div className="mb-1 flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-stone-400">
+              <FolderKanban className="h-3 w-3" />
+              当前作品
             </div>
+            {projects.length > 0 ? (
+              <select
+                value={currentProjectId || ''}
+                onChange={(e) => setCurrentProjectId(e.target.value || null)}
+                className="w-full rounded-lg border border-stone-200 bg-stone-50 px-2 py-1.5 text-xs font-medium text-stone-800 focus:border-amber-500 focus:bg-white focus:outline-none"
+                title={currentProject?.title || '选择作品'}
+              >
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.title}（{p.chapter_count}章）
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <div className="rounded-lg border border-dashed border-stone-200 px-2 py-1.5 text-[11px] text-stone-400">
+                暂无项目
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 垂直工作区导航 */}
+        <nav className="flex-1 space-y-1 overflow-y-auto px-2 py-3">
+          {STEPS.map((s) => {
+            const disabled = s.id !== 'library' && !currentProject;
+            const active = step === s.id;
+            const badge = stepBadges[s.id];
+            return (
+              <button
+                key={s.id}
+                type="button"
+                disabled={disabled}
+                onClick={() => setStep(s.id)}
+                title={s.label}
+                className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-medium transition ${
+                  active
+                    ? 'bg-amber-50 text-amber-900 shadow-2xs ring-1 ring-amber-200/80'
+                    : 'text-stone-600 hover:bg-stone-100 hover:text-stone-900 disabled:opacity-40'
+                }`}
+              >
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <span className={active ? 'text-amber-600' : 'text-stone-500'}>{s.icon}</span>
+                  {!sidebarCollapsed && <span className="truncate">{s.label}</span>}
+                </span>
+                {!sidebarCollapsed && badge && (
+                  <span
+                    className={`ml-1.5 shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[10px] ${
+                      active ? 'bg-amber-200/70 text-amber-900' : 'bg-stone-100 text-stone-500'
+                    }`}
+                  >
+                    {badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* 底部引擎状态与设置 */}
+        <div className="shrink-0 space-y-1.5 border-t border-stone-200 p-2.5">
+          {!sidebarCollapsed && (
+            <div className="flex items-center justify-between rounded-lg bg-stone-50 px-2.5 py-1.5 text-[11px] text-stone-600">
+              <span className="flex items-center gap-1.5 truncate">
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${keysReady ? 'bg-emerald-500' : 'bg-amber-500'}`}
+                />
+                <span className="truncate font-medium">{ttsProviderLabel}</span>
+              </span>
+              <span className="text-[10px] text-stone-400">{keysReady ? '就绪' : '待配置'}</span>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            title="接口与引擎设置"
+            className="flex w-full items-center justify-center gap-2 rounded-xl border border-stone-200 bg-white px-2.5 py-2 text-xs font-medium text-stone-700 hover:bg-stone-50"
+          >
+            {sidebarCollapsed && (
+              <span className={`h-2 w-2 shrink-0 rounded-full ${keysReady ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+            )}
+            <Settings className="h-4 w-4 shrink-0" />
+            {!sidebarCollapsed && <span>接口与设置</span>}
+          </button>
+        </div>
+      </aside>
+
+      {/* 右侧主工作区 */}
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* 顶部紧凑桌面工具栏 */}
+        <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-stone-200 bg-white px-5">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-stone-900">
+              <span className="text-amber-600">{activeStepMeta.icon}</span>
+              {activeStepMeta.label}
+            </span>
+            {currentProject && (
+              <span className="hidden truncate rounded-lg bg-stone-100 px-2.5 py-0.5 text-xs text-stone-600 sm:inline-block">
+                《{currentProject.title}》 · {chapters.length} 章 · {(currentProject.total_chars / 10000).toFixed(1)} 万字
+              </span>
+            )}
           </div>
 
-          {/* 步骤导航 */}
-          <nav className="flex items-center gap-1 rounded-xl bg-stone-100 p-1">
-            {STEPS.map((s) => {
-              const disabled = s.id !== 'library' && !currentProject;
-              const active = step === s.id;
-              return (
-                <button
-                  key={s.id}
-                  disabled={disabled}
-                  onClick={() => setStep(s.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                    active
-                      ? 'bg-white text-stone-900 shadow-2xs'
-                      : 'text-stone-600 hover:text-stone-900 disabled:opacity-40'
-                  }`}
-                >
-                  {s.icon}
-                  {s.label}
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* 右侧操作按钮 */}
           <div className="flex items-center gap-2">
             {currentProject && chapters.length > 0 && (
               <button
                 onClick={handleOneClickGenerate}
                 disabled={activeJob?.status === 'running'}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-600 to-orange-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:from-amber-700 hover:to-orange-700 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-amber-600 to-orange-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:from-amber-700 hover:to-orange-700 disabled:opacity-50"
                 title="自动完成：分析选角 → 分配音色 → 剧本编排 → 语音合成 → 导出成品"
               >
                 <Rocket className="h-3.5 w-3.5" />
                 一键生成
               </button>
             )}
-            <button
-              onClick={() => setSettingsOpen(true)}
-              className="inline-flex items-center gap-2 rounded-xl border border-stone-200 bg-white px-3.5 py-2 text-xs font-medium text-stone-700 hover:bg-stone-50"
-            >
-              <span
-                className={`h-2 w-2 rounded-full ${keysReady ? 'bg-emerald-500' : 'bg-amber-500'}`}
-                title={keysReady ? 'API 已配置' : '请完善 LLM 与 TTS 配置'}
-              />
-              <Settings className="h-4 w-4" />
-              设置
-            </button>
           </div>
-        </div>
+        </header>
 
         {/* 后台任务实时进度条 */}
         {activeJob && (() => {
@@ -389,8 +499,8 @@ export function App() {
               : 3;
 
           return (
-            <div className="border-t border-stone-100 bg-amber-50/90 px-6 py-2.5">
-              <div className="mx-auto max-w-7xl space-y-2 text-xs">
+            <div className="shrink-0 border-b border-stone-200 bg-amber-50/95 px-5 py-2">
+              <div className="space-y-1.5 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex min-w-0 flex-1 items-center gap-2.5">
                     {activeJob.status === 'running' ? (
@@ -487,7 +597,7 @@ export function App() {
                 )}
 
                 {jobLogOpen && jobLogs.length > 0 && (
-                  <div className="max-h-28 overflow-y-auto rounded-lg border border-amber-200/70 bg-white/80 px-3 py-2 font-mono text-[11px] text-stone-600">
+                  <div className="max-h-24 overflow-y-auto rounded-lg border border-amber-200/70 bg-white/80 px-3 py-1.5 font-mono text-[11px] text-stone-600">
                     {[...jobLogs].reverse().map((item, idx) => (
                       <div key={`${item.time}-${idx}`} className="truncate py-0.5">
                         <span className="mr-2 text-stone-400">[{item.time}]</span>
@@ -500,66 +610,80 @@ export function App() {
             </div>
           );
         })()}
-      </header>
 
-      {/* 主工作区 */}
-      <main className="mx-auto max-w-7xl px-6 py-6">
-        {step === 'library' && (
-          <ProjectLibrary
-            projects={projects}
-            currentProject={currentProject}
-            sourceFiles={sourceFiles}
-            chapters={chapters}
-            onSelectProject={(pid) => setCurrentProjectId(pid)}
-            onRefreshProjects={loadProjects}
-            onRefreshCurrent={(pid) => loadCurrentProject(pid ?? currentProjectId)}
-            onGoNextStep={() => setStep('cast')}
-          />
-        )}
+        {/* 主内容独立滚动区（全宽铺满桌面窗口） */}
+        <main className="flex-1 overflow-y-auto px-5 py-4 select-text">
+          <div className="w-full">
+            {step === 'library' && (
+              <ProjectLibrary
+                projects={projects}
+                currentProject={currentProject}
+                sourceFiles={sourceFiles}
+                chapters={chapters}
+                onSelectProject={(pid) => setCurrentProjectId(pid)}
+                onRefreshProjects={loadProjects}
+                onRefreshCurrent={(pid) => loadCurrentProject(pid ?? currentProjectId)}
+                onGoNextStep={() => setStep('cast')}
+              />
+            )}
 
-        {step === 'cast' && currentProject && (
-          <CastStudio
-            key={currentProject.id}
-            project={currentProject}
-            chapters={chapters}
-            characters={characters}
-            prebuiltVoices={prebuiltVoices}
-            openaiVoices={openaiVoices}
-            drama3Voices={drama3Voices}
-            indexttsVoices={indexttsVoices}
-            ttsProvider={settings.tts_provider || 'gemini_native'}
-            customVoicePool={customVoicePool}
-            onRefreshAll={() => loadCurrentProject(currentProject.id)}
-            onTrackJob={handleTrackJob}
-            onPlayAudio={handlePlayAudio}
-            onGoNextStep={() => setStep('script')}
-          />
-        )}
+            {step === 'cast' && currentProject && (
+              <CastStudio
+                key={currentProject.id}
+                project={currentProject}
+                chapters={chapters}
+                characters={characters}
+                prebuiltVoices={prebuiltVoices}
+                openaiVoices={openaiVoices}
+                drama3Voices={drama3Voices}
+                indexttsVoices={indexttsVoices}
+                ttsProvider={settings.tts_provider || 'gemini_native'}
+                customVoicePool={customVoicePool}
+                onRefreshAll={() => loadCurrentProject(currentProject.id)}
+                onTrackJob={handleTrackJob}
+                onPlayAudio={handlePlayAudio}
+                onGoNextStep={() => setStep('script')}
+              />
+            )}
 
-        {step === 'script' && currentProject && (
-          <ScriptWorkbench
-            key={currentProject.id}
-            project={currentProject}
-            chapters={chapters}
-            characters={characters}
-            onRefreshAll={() => loadCurrentProject(currentProject.id)}
-            onTrackJob={handleTrackJob}
-            onPlayAudio={handlePlayAudio}
-            onPlayPlaylist={handlePlayPlaylist}
-            onGoNextStep={() => setStep('export')}
-          />
-        )}
+            {step === 'script' && currentProject && (
+              <ScriptWorkbench
+                key={currentProject.id}
+                project={currentProject}
+                chapters={chapters}
+                characters={characters}
+                onRefreshAll={() => loadCurrentProject(currentProject.id)}
+                onTrackJob={handleTrackJob}
+                onPlayAudio={handlePlayAudio}
+                onPlayPlaylist={handlePlayPlaylist}
+                onGoNextStep={() => setStep('export')}
+              />
+            )}
 
-        {step === 'export' && currentProject && (
-          <SynthExport
-            key={currentProject.id}
-            project={currentProject}
-            chapters={chapters}
-            onRefreshAll={() => loadCurrentProject(currentProject.id)}
-            onTrackJob={handleTrackJob}
-          />
-        )}
-      </main>
+            {step === 'export' && currentProject && (
+              <SynthExport
+                key={currentProject.id}
+                project={currentProject}
+                chapters={chapters}
+                onRefreshAll={() => loadCurrentProject(currentProject.id)}
+                onTrackJob={handleTrackJob}
+              />
+            )}
+          </div>
+        </main>
+
+        {/* 底部停靠式桌面播放栏 */}
+        <AudioPlayerBar
+          playlist={playlist}
+          currentIndex={playIndex}
+          onNext={() => {
+            if (playIndex < playlist.length - 1) {
+              setPlayIndex((i) => i + 1);
+            }
+          }}
+          onClose={() => setPlaylist([])}
+        />
+      </div>
 
       <SettingsModal
         open={settingsOpen}
@@ -574,17 +698,6 @@ export function App() {
         chapters={chapters}
         onClose={() => setOneClickOpen(false)}
         onStart={handleStartOneClick}
-      />
-
-      <AudioPlayerBar
-        playlist={playlist}
-        currentIndex={playIndex}
-        onNext={() => {
-          if (playIndex < playlist.length - 1) {
-            setPlayIndex((i) => i + 1);
-          }
-        }}
-        onClose={() => setPlaylist([])}
       />
     </div>
   );

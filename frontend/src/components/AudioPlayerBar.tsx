@@ -23,8 +23,8 @@ export const AudioPlayerBar: React.FC<Props> = ({ playlist, currentIndex, onNext
   if (!track) return null;
 
   return (
-    <div className="fixed inset-x-0 bottom-0 z-40 border-t border-stone-200 bg-white/95 px-6 py-3 shadow-lg backdrop-blur-md">
-      <div className="mx-auto flex max-w-7xl items-center justify-between gap-4">
+    <div className="shrink-0 border-t border-stone-200 bg-white px-5 py-2 shadow-[0_-2px_8px_rgba(0,0,0,0.04)]">
+      <div className="flex items-center justify-between gap-4">
         <div className="flex min-w-0 items-center gap-3">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-700">
             <Volume2 className="h-4 w-4" />
