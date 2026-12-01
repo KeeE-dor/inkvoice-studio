@@ -87,6 +87,8 @@ export function App() {
   const unsubRef = useRef<(() => void) | null>(null);
   const activeJobIdRef = useRef<string | null>(null);
   const lastLiveRefreshRef = useRef<number>(0);
+  const currentProjectIdRef = useRef<string | null>(null);
+  const projectLoadSeqRef = useRef<number>(0);
 
   const [playlist, setPlaylist] = useState<PlayTrack[]>([]);
   const [playIndex, setPlayIndex] = useState(0);
@@ -114,6 +116,7 @@ export function App() {
   }, []);
 
   const loadCurrentProject = useCallback(async (pid: string | null) => {
+    const seq = ++projectLoadSeqRef.current;
     if (!pid) {
       setCurrentProject(null);
       setSourceFiles([]);
@@ -123,11 +126,15 @@ export function App() {
     }
     try {
       const [projRes, charRes] = await Promise.all([api.getProject(pid), api.listCharacters(pid)]);
+      if (seq !== projectLoadSeqRef.current || currentProjectIdRef.current !== pid) {
+        return;
+      }
       setCurrentProject(projRes.project);
       setSourceFiles(projRes.source_files);
       setChapters(projRes.chapters);
       setCharacters(charRes.characters);
     } catch {
+      if (seq !== projectLoadSeqRef.current) return;
       setCurrentProject(null);
       setSourceFiles([]);
       setChapters([]);
@@ -145,6 +152,7 @@ export function App() {
   }, [loadSettings, loadProjects]);
 
   useEffect(() => {
+    currentProjectIdRef.current = currentProjectId;
     loadCurrentProject(currentProjectId);
   }, [currentProjectId, loadCurrentProject]);
 
@@ -162,7 +170,7 @@ export function App() {
     });
   };
 
-  const handleTrackJob = useCallback((job: JobStatus, onDone?: () => void) => {
+  const handleTrackJob = useCallback((job: JobStatus, onDone?: (finalJob: JobStatus) => void) => {
     unsubRef.current?.();
     activeJobIdRef.current = job.id;
     setActiveJob(job);
@@ -172,14 +180,19 @@ export function App() {
       setJobLogOpen(true);
     }
     lastLiveRefreshRef.current = Date.now();
-    const targetPid = job.project_id || currentProjectId;
+    const targetPid = job.project_id || currentProjectIdRef.current;
     unsubRef.current = api.subscribeJob(
       job.id,
       (j) => {
         setActiveJob(j);
         appendJobLog(j.message);
         const now = Date.now();
-        if (j.status === 'running' && targetPid && now - lastLiveRefreshRef.current >= 3000) {
+        if (
+          j.status === 'running' &&
+          targetPid &&
+          currentProjectIdRef.current === targetPid &&
+          now - lastLiveRefreshRef.current >= 3000
+        ) {
           lastLiveRefreshRef.current = now;
           loadCurrentProject(targetPid);
         }
@@ -188,21 +201,31 @@ export function App() {
         activeJobIdRef.current = null;
         setActiveJob(finalJob);
         appendJobLog(finalJob.message);
-        onDone?.();
+        onDone?.(finalJob);
         if (finalJob.status === 'failed' && finalJob.error) {
           alert(`任务执行出错：${finalJob.error}`);
         }
       }
     );
-  }, [currentProjectId, loadCurrentProject]);
+  }, [loadCurrentProject]);
 
   useEffect(() => {
     if (!currentProjectId) {
       unsubRef.current?.();
       activeJobIdRef.current = null;
       setActiveJob(null);
+      setJobLogs([]);
+      setJobLogOpen(false);
       return;
     }
+    setActiveJob((prev) => {
+      if (prev && prev.project_id !== currentProjectId && prev.status !== 'running') {
+        setJobLogs([]);
+        setJobLogOpen(false);
+        return null;
+      }
+      return prev;
+    });
     let cancelled = false;
     api.listJobs(currentProjectId).then((res) => {
       if (cancelled) return;
@@ -246,14 +269,23 @@ export function App() {
     setOneClickOpen(true);
   };
 
-  const handleStartOneClick = async (opts: { chapter_ids?: string[]; formats: string[] }) => {
+  const handleStartOneClick = async (opts: {
+    chapter_ids?: string[];
+    formats: string[];
+    enable_review?: boolean;
+  }) => {
     if (!currentProject) return;
+    const jobProjectId = currentProject.id;
     try {
-      const res = await api.oneClickGenerate(currentProject.id, opts);
+      const res = await api.oneClickGenerate(jobProjectId, opts);
       setOneClickOpen(false);
-      handleTrackJob(res.job, async () => {
-        await loadCurrentProject(currentProject.id);
-        setStep('export');
+      handleTrackJob(res.job, async (finalJob) => {
+        if (currentProjectIdRef.current === jobProjectId) {
+          await loadCurrentProject(jobProjectId);
+          if (finalJob.status === 'completed') {
+            setStep('export');
+          }
+        }
       });
     } catch (e: unknown) {
       alert((e as Error).message);
@@ -487,6 +519,7 @@ export function App() {
 
         {step === 'cast' && currentProject && (
           <CastStudio
+            key={currentProject.id}
             project={currentProject}
             chapters={chapters}
             characters={characters}
@@ -505,6 +538,7 @@ export function App() {
 
         {step === 'script' && currentProject && (
           <ScriptWorkbench
+            key={currentProject.id}
             project={currentProject}
             chapters={chapters}
             characters={characters}
@@ -518,6 +552,7 @@ export function App() {
 
         {step === 'export' && currentProject && (
           <SynthExport
+            key={currentProject.id}
             project={currentProject}
             chapters={chapters}
             onRefreshAll={() => loadCurrentProject(currentProject.id)}

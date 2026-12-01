@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Loader2, Rocket, X } from 'lucide-react';
 import type { Chapter } from '../types';
 import { computeNextSelection } from '../utils/selection';
@@ -8,7 +8,11 @@ interface Props {
   projectTitle: string;
   chapters: Chapter[];
   onClose: () => void;
-  onStart: (opts: { chapter_ids?: string[]; formats: string[] }) => Promise<void>;
+  onStart: (opts: {
+    chapter_ids?: string[];
+    formats: string[];
+    enable_review?: boolean;
+  }) => Promise<void>;
 }
 
 const FORMAT_OPTIONS: { id: 'm4b' | 'mp3' | 'lrc' | 'srt'; label: string }[] = [
@@ -27,18 +31,22 @@ export const OneClickModal: React.FC<Props> = ({
 }) => {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [formats, setFormats] = useState<string[]>(['mp3', 'lrc', 'm4b']);
+  const [enableReview, setEnableReview] = useState(false);
   const [rangeInput, setRangeInput] = useState('1-5');
   const [lastAnchorIdx, setLastAnchorIdx] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
       setSelectedIds(chapters.map((c) => c.id));
       setFormats(['mp3', 'lrc', 'm4b']);
+      setEnableReview(false);
       setRangeInput('1-5');
       setLastAnchorIdx(null);
       setSubmitting(false);
     }
+    wasOpenRef.current = open;
   }, [open, chapters]);
 
   if (!open) return null;
@@ -76,6 +84,7 @@ export const OneClickModal: React.FC<Props> = ({
       await onStart({
         chapter_ids: selectedIds.length === chapters.length ? undefined : selectedIds,
         formats,
+        enable_review: enableReview,
       });
     } finally {
       setSubmitting(false);
@@ -241,6 +250,16 @@ export const OneClickModal: React.FC<Props> = ({
               })}
             </div>
           </div>
+
+          <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs text-stone-700">
+            <input
+              type="checkbox"
+              checked={enableReview}
+              onChange={(e) => setEnableReview(e.target.checked)}
+              className="rounded border-stone-300 text-amber-600"
+            />
+            启用 LLM 二轮审校（关闭时每编排完 5000 字片段立即直推语音合成，速度更快）
+          </label>
         </div>
 
         <div className="flex items-center justify-end gap-2 border-t border-stone-200 bg-stone-50 px-6 py-3.5">

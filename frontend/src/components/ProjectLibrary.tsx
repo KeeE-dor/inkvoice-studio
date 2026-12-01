@@ -165,14 +165,22 @@ export const ProjectLibrary: React.FC<Props> = ({
               还没有项目，创建或直接拖入电子书即可开始
             </div>
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-2 select-none">
               {projects.map((p) => {
                 const active = p.id === currentProject?.id;
                 return (
                   <div
                     key={p.id}
+                    role="button"
+                    tabIndex={0}
                     onClick={() => onSelectProject(p.id)}
-                    className={`group flex cursor-pointer items-center justify-between rounded-xl border p-3 transition ${
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelectProject(p.id);
+                      }
+                    }}
+                    className={`group flex cursor-pointer select-none items-center justify-between rounded-xl border p-3 transition ${
                       active
                         ? 'border-amber-500 bg-amber-50/70'
                         : 'border-stone-200 hover:border-stone-300 hover:bg-stone-50'
@@ -237,7 +245,10 @@ export const ProjectLibrary: React.FC<Props> = ({
               multiple
               accept=".epub,.txt"
               className="hidden"
-              onChange={(e) => handleUploadFiles(e.target.files)}
+              onChange={(e) => {
+                handleUploadFiles(e.target.files);
+                e.target.value = '';
+              }}
             />
           </label>
         </div>
