@@ -15,10 +15,24 @@ from typing import Any, Awaitable, Callable
 
 from inkvoice import db
 from inkvoice.audio.processor import concat_wav_bytes, normalize_wav_bytes
+from inkvoice.llm.director import is_non_speech_divider
 from inkvoice.tts.factory import build_tts_client_from_settings
 from inkvoice.tts.text_norm import normalize_tts_for_speech, split_long_tts_text
 
 logger = logging.getLogger("inkvoice.tts")
+
+
+def _make_silence_wav_bytes(duration_ms: int = 800, sample_rate: int = 24000) -> bytes:
+    """为纯符号分隔符生成静音 WAV，避免送入 TTS 引擎产生复读幻觉。"""
+    dur = max(200, min(5000, int(duration_ms)))
+    n_frames = int(sample_rate * dur / 1000)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(b"\x00\x00" * n_frames)
+    return buf.getvalue()
 
 ProgressCallback = Callable[[int, int, str], Awaitable[None] | None]
 
@@ -105,13 +119,18 @@ async def synthesize_single_line(line_id: str) -> dict[str, Any]:
             kw["is_narrator"] = is_narrator
         return kw
 
-    if len(chunks) <= 1:
-        wav_bytes = await client.synthesize_line(**_build_kwargs(spoken_text))
+    if is_non_speech_divider(line["tts_text"]) or not spoken_text:
+        sil_ms = max(600, min(1500, int(line.get("pause_after_ms") or 800)))
+        wav_bytes = _make_silence_wav_bytes(sil_ms)
+        duration_ms, warning = sil_ms, ""
     else:
-        part_wavs = [await client.synthesize_line(**_build_kwargs(seg)) for seg in chunks]
-        wav_bytes = concat_wav_bytes(part_wavs, pause_ms=120)
-    duration_ms, warning = check_audio_qc(wav_bytes, line["tts_text"])
-    wav_bytes = normalize_wav_bytes(wav_bytes)
+        if len(chunks) <= 1:
+            wav_bytes = await client.synthesize_line(**_build_kwargs(spoken_text))
+        else:
+            part_wavs = [await client.synthesize_line(**_build_kwargs(seg)) for seg in chunks]
+            wav_bytes = concat_wav_bytes(part_wavs, pause_ms=120)
+        duration_ms, warning = check_audio_qc(wav_bytes, line["tts_text"])
+        wav_bytes = normalize_wav_bytes(wav_bytes)
     out_path.write_bytes(wav_bytes)
 
     updated = db.update_script_line(
@@ -400,21 +419,12 @@ async def synthesize_project_chapters(
             max_speakers=max_speakers,
         )
     else:
-        batches = group_lines_for_same_speaker(
-            target_lines,
-            max_chars=same_speaker_max_chars,
-            max_lines=6,
-            narrator_max_chars=narrator_max_chars,
-            narrator_max_lines=10,
-            relax_style=True,
-        )
-        batches = order_batches_by_voice_per_chapter(batches)
+        # 每句独立合成 1:1 对应自己的 WAV 文件，防止多句共享音频导致前端点播错位
+        batches = order_batches_by_voice_per_chapter([[ln] for ln in target_lines])
     if use_multi_speaker and len(batches) < total:
         mode_hint = f"，已启用多角色打包（{len(batches)} 次请求）"
-    elif not use_multi_speaker and len(batches) < total:
-        mode_hint = f"，已按音色分组并合并同角色连句（{len(batches)} 次请求）"
     elif not use_multi_speaker and len(batches) > 1:
-        mode_hint = f"，已按音色分组合成（{len(batches)} 次请求）"
+        mode_hint = f"，已按音色分组逐句独立合成（{len(batches)} 句）"
     else:
         mode_hint = ""
     await _emit(progress_cb, 0, total, f"开始批量配音合成（共 {total} 句，并发 {concurrency}{mode_hint}）...")
@@ -449,8 +459,11 @@ async def synthesize_project_chapters(
         emotion_intensity: int = 0,
         emotion_zh: str = "",
         is_narrator: bool = False,
+        pause_after_ms: int = 800,
     ) -> bytes:
         spoken = normalize_tts_for_speech(text)
+        if is_non_speech_divider(text) or not spoken:
+            return _make_silence_wav_bytes(max(600, min(1500, pause_after_ms)))
         max_seg_chars = 380 if provider == "drama3" else 450
         segments = split_long_tts_text(spoken, max_chars=max_seg_chars)
 
@@ -488,6 +501,8 @@ async def synthesize_project_chapters(
             eff_emo_zh = (ln.get("emotion_zh") or "").strip()
             try:
                 t_line = time.monotonic()
+                is_divider = is_non_speech_divider(ln["tts_text"])
+                pause_hint = int(ln.get("pause_after_ms") or 800)
                 wav_bytes = await _call_synth_line(
                     text=ln["tts_text"],
                     voice_id=voice_id,
@@ -496,24 +511,29 @@ async def synthesize_project_chapters(
                     emotion_intensity=eff_int,
                     emotion_zh=eff_emo_zh,
                     is_narrator=is_narrator,
+                    pause_after_ms=pause_hint,
                 )
-                duration_ms, warn = check_audio_qc(wav_bytes, ln["tts_text"])
-                # 若声学 QC 触发异常（如漏读/截断；已内置静音重试的引擎跳过静音重录），自动换 seed 补录 1 次
-                if _should_retry_qc(client, warn):
-                    logger.warning("单句 QC 异常触发补录 line=%s speaker=%s warn=%s", ln["id"], ln.get("speaker_name"), warn)
-                    retry_bytes = await _call_synth_line(
-                        text=ln["tts_text"],
-                        voice_id=voice_id,
-                        style=eff_style,
-                        voice_prompt=ln.get("voice_prompt", ""),
-                        seed_offset=1,
-                        emotion_intensity=eff_int,
-                        emotion_zh=eff_emo_zh,
-                        is_narrator=is_narrator,
-                    )
-                    r_dur, r_warn = check_audio_qc(retry_bytes, ln["tts_text"])
-                    if not r_warn or r_dur > duration_ms:
-                        wav_bytes, duration_ms, warn = retry_bytes, r_dur, r_warn
+                if is_divider:
+                    duration_ms, warn = max(600, min(1500, pause_hint)), ""
+                else:
+                    duration_ms, warn = check_audio_qc(wav_bytes, ln["tts_text"])
+                    # 若声学 QC 触发异常（如漏读/截断；已内置静音重试的引擎跳过静音重录），自动换 seed 补录 1 次
+                    if _should_retry_qc(client, warn):
+                        logger.warning("单句 QC 异常触发补录 line=%s speaker=%s warn=%s", ln["id"], ln.get("speaker_name"), warn)
+                        retry_bytes = await _call_synth_line(
+                            text=ln["tts_text"],
+                            voice_id=voice_id,
+                            style=eff_style,
+                            voice_prompt=ln.get("voice_prompt", ""),
+                            seed_offset=1,
+                            emotion_intensity=eff_int,
+                            emotion_zh=eff_emo_zh,
+                            is_narrator=is_narrator,
+                            pause_after_ms=pause_hint,
+                        )
+                        r_dur, r_warn = check_audio_qc(retry_bytes, ln["tts_text"])
+                        if not r_warn or r_dur > duration_ms:
+                            wav_bytes, duration_ms, warn = retry_bytes, r_dur, r_warn
 
                 _persist_group_audio(p_dir, [ln], wav_bytes, duration_ms, warn)
                 logger.info(

@@ -463,3 +463,17 @@ def test_bugfixes_preserve_voice_and_invalidate_shared_audio(tmp_path: Path, mon
         assert l1_after["synth_status"] == "pending"
         assert l1_after["audio_path"] == ""
 
+        # 4. 清空指定章节已合成语音：删除磁盘文件并重置为 pending，保留台词内容
+        wav_file = tmp_path / "line_audio.wav"
+        wav_file.write_bytes(b"RIFFtest")
+        db.update_script_line(l1, audio_path=str(wav_file), duration_ms=1200, synth_status="done")
+        r_clear = client.post(f"/api/projects/{pid}/audio/clear", json={"chapter_ids": [cid]})
+        assert r_clear.status_code == 200
+        assert r_clear.json()["cleared"] >= 1
+        assert not wav_file.exists()
+        l1_cleared = db.get_script_line(l1)
+        assert l1_cleared is not None
+        assert l1_cleared["tts_text"] == "第一句"
+        assert l1_cleared["synth_status"] == "pending"
+        assert l1_cleared["audio_path"] == ""
+

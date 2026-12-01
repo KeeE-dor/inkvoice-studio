@@ -786,6 +786,42 @@ def update_script_line(line_id: str, **fields: Any) -> dict[str, Any] | None:
     return get_script_line(line_id)
 
 
+def clear_chapters_audio(project_id: str, chapter_ids: list[str]) -> int:
+    """删除指定章节内所有已合成音频文件，并将台词与章节状态重置为 pending（保留剧本台词）。"""
+    clean_ids = [cid for cid in chapter_ids if cid]
+    if not clean_ids:
+        return 0
+    placeholders = ",".join("?" for _ in clean_ids)
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"SELECT id, audio_path, synth_status FROM script_lines WHERE project_id = ? AND chapter_id IN ({placeholders})",
+            [project_id, *clean_ids],
+        ).fetchall()
+        paths_to_remove = {str(r["audio_path"]).strip() for r in rows if (r["audio_path"] or "").strip()}
+        for ap in paths_to_remove:
+            try:
+                Path(ap).unlink(missing_ok=True)
+            except OSError:
+                pass
+        cleared = sum(
+            1
+            for r in rows
+            if (r["audio_path"] or "").strip() or (r["synth_status"] or "") != "pending"
+        )
+        now = utc_now_iso()
+        conn.execute(
+            f"""
+            UPDATE script_lines
+            SET audio_path = '', duration_ms = 0, synth_status = 'pending', qc_warning = '', updated_at = ?
+            WHERE project_id = ? AND chapter_id IN ({placeholders})
+            """,
+            [now, project_id, *clean_ids],
+        )
+    for cid in clean_ids:
+        refresh_chapter_synth_status(cid)
+    return cleared
+
+
 def insert_script_line_after(after_line_id: str | None, chapter_id: str, project_id: str, data: dict[str, Any]) -> dict[str, Any]:
     lines = list_chapter_lines(chapter_id)
     insert_idx = len(lines)

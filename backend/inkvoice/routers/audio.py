@@ -24,6 +24,20 @@ logger = logging.getLogger("inkvoice.audio")
 router = APIRouter(prefix="/api", tags=["audio"])
 
 
+class ClearAudioRequest(BaseModel):
+    chapter_ids: list[str] = Field(default_factory=list)
+
+
+@router.post("/projects/{project_id}/audio/clear")
+def clear_chapters_audio_endpoint(project_id: str, body: ClearAudioRequest) -> dict:
+    if not db.get_project(project_id):
+        raise HTTPException(status_code=404, detail="项目不存在")
+    if not body.chapter_ids:
+        raise HTTPException(status_code=400, detail="请指定要清空配音的章节")
+    cleared = db.clear_chapters_audio(project_id, body.chapter_ids)
+    return {"cleared": cleared}
+
+
 @router.post("/projects/{project_id}/synthesize")
 async def start_synthesize(project_id: str, body: SynthesizeRequest | None = None) -> dict:
     if not db.get_project(project_id):

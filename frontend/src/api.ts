@@ -304,6 +304,12 @@ export const api = {
       body: JSON.stringify(opts),
     }),
 
+  clearChapterAudio: (projectId: string, chapterIds: string[]) =>
+    requestJSON<{ cleared: number }>(`/api/projects/${projectId}/audio/clear`, {
+      method: 'POST',
+      body: JSON.stringify({ chapter_ids: chapterIds }),
+    }),
+
   startExport: (
     projectId: string,
     opts: {

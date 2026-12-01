@@ -24,6 +24,57 @@ ProgressCallback = Callable[[int, int, str], Awaitable[None] | None]
 
 INLINE_TAG_RE = re.compile(r"<([^<>]{1,40})>")
 STRIP_PUNCT_RE = re.compile(r"[\s，。！？；：“”‘’「」『』、…—\-\(\)（）《》【】\[\]\.,!?;:'\"~·]+")
+SPEECH_CHAR_RE = re.compile(r"[\u4e00-\u9fff\u3040-\u30ffA-Za-z0-9]")
+DECORATIVE_SYMBOL_RE = re.compile(r"[★☆◆◇■□●○※✦✧♡♥✿❀♪♫]+")
+PURE_DIVIDER_RE = re.compile(r"^[\s★☆◆◇■□●○※✦✧♡♥✿❀\-_=*~·\.。!！?？…—/\\|A-Za-z0-9]{1,12}$")
+
+_BRACKET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("「…」", re.compile(r"「[^「」\n]{1,400}」")),
+    ("『…』", re.compile(r"『[^『』\n]{1,400}』")),
+    ("“…”", re.compile(r"“[^“”\n]{1,400}”")),
+    ("‘…’", re.compile(r"‘[^‘’\n]{1,400}’")),
+    ("（…）", re.compile(r"（[^（）\n]{1,200}）")),
+    ("【…】", re.compile(r"【[^【】\n]{1,200}】")),
+]
+
+
+def detect_dialogue_brackets(text: str) -> str:
+    """自动探测章节/小说使用的对话引号/括号样式，帮助 LLM 区分旁白与角色对话。"""
+    if not text:
+        return "（未能识别括号特征，请结合上下文严谨区分旁白与对话）"
+    counts = [(label, len(pat.findall(text))) for label, pat in _BRACKET_PATTERNS]
+    primary_quotes = [(lbl, cnt) for lbl, cnt in counts[:4] if cnt >= 2]
+    other_brackets = [(lbl, cnt) for lbl, cnt in counts[4:] if cnt >= 2]
+
+    if primary_quotes:
+        primary_quotes.sort(key=lambda x: -x[1])
+        primary_str = "、".join(f"{lbl}（{cnt}处）" for lbl, cnt in primary_quotes)
+        extra_str = (
+            f"；另有辅助括号 {'、'.join(f'{lbl}({cnt}处)' for lbl, cnt in other_brackets)}"
+            if other_brackets
+            else ""
+        )
+        return (
+            f"本章检测到明显对话括号：{primary_str}{extra_str}。\n"
+            "【强约束】\n"
+            "1. 凡是不在上述对话括号内的句子（哪怕包含第一人称“我”的心理活动、行为动作或描写，例如“我打算把作业写好”“于是我便咻砰！地拉上纸门”），极大概率都是「旁白」，必须标为「旁白」！\n"
+            "2. 在括号内的内容也并非 100% 都是开口对话（如拟声词、外号、特指名称、旁白中夹带的引用语仍归「旁白」），请结合语境二次分辨。"
+        )
+    if other_brackets:
+        extra_str = "、".join(f"{lbl}（{cnt}处）" for lbl, cnt in other_brackets)
+        return f"本章未检测到常规对话引号（如「」“”），仅见 {extra_str}；请特别谨慎，仅在确认角色明确开口说话时标为角色，其余动作/心里话一律归为「旁白」。"
+    return "本章未检测到成对对话括号（「」『』“”），默认大概率为纯叙述或说明文字；除非确认为口头对话，否则均归为「旁白」。"
+
+
+def is_non_speech_divider(text: str) -> bool:
+    """判断是否为纯装饰分隔符（如 ★O★、***、---、……），避免送入 TTS 幻读。"""
+    cleaned = INLINE_TAG_RE.sub("", text or "").strip()
+    if not cleaned:
+        return True
+    if DECORATIVE_SYMBOL_RE.search(cleaned) and PURE_DIVIDER_RE.match(cleaned):
+        return True
+    stripped_core = re.sub(r"[\s★☆◆◇■□●○※✦✧♡♥✿❀\-_=*~·\.。!！?？…—/\\|，、；：“”‘’「」『』（）\(\)\[\]【】]+", "", cleaned)
+    return not bool(SPEECH_CHAR_RE.search(stripped_core))
 
 
 def sanitize_tts_text(text: str) -> str:
@@ -248,6 +299,7 @@ async def direct_chapters(
 
         await _emit(progress_cb, done_cnt, total, f"正在导演编排：{ch['title']}...")
         chunks = split_text_by_paragraphs(ch["raw_text"], max_chars=direct_chunk_chars)
+        bracket_hint = detect_dialogue_brackets(ch["raw_text"] or "")
         streaming_chunks = (not enable_review) and (on_chunk_done is not None)
         if streaming_chunks:
             db.replace_chapter_lines(ch["id"], project_id, [])
@@ -269,6 +321,7 @@ async def direct_chapters(
                         cast_list=characters,
                         prev_lines=chapter_lines[-15:],
                         chunk_text=chunk,
+                        bracket_hint=bracket_hint,
                     ),
                     temperature=0.2,
                     max_tokens=max_tokens,
@@ -290,6 +343,7 @@ async def direct_chapters(
                         cast_list=characters,
                         prev_lines=chapter_lines[-15:],
                         chunk_text=chunk,
+                        bracket_hint=bracket_hint,
                     )
                     + f"\n\n【警告】上次输出仅覆盖了约 {int(coverage*100)}% 原文，请务必逐句覆盖全部正文，不可省略或概括！"
                 )
@@ -338,6 +392,12 @@ async def direct_chapters(
                 tts_txt = sanitize_tts_text(str(item.get("tts_text") or src_txt))
                 if not tts_txt:
                     continue
+                if is_non_speech_divider(tts_txt):
+                    if chunk_parsed:
+                        chunk_parsed[-1]["pause_after_ms"] = max(int(chunk_parsed[-1]["pause_after_ms"]), 1000)
+                    elif chapter_lines:
+                        chapter_lines[-1]["pause_after_ms"] = max(int(chapter_lines[-1]["pause_after_ms"]), 1000)
+                    continue
                 spk_name, char_id = _resolve_speaker(str(item.get("speaker") or "旁白"), lookup, narrator_char)
                 pause_ms = int(item.get("pause_after_ms") or 320)
                 pause_ms = max(80, min(1500, pause_ms))
@@ -346,15 +406,18 @@ async def direct_chapters(
                 except (TypeError, ValueError):
                     raw_int = 0
                 emotion_intensity = max(0, min(2, raw_int))
-                if spk_name == "旁白" and emotion_intensity > 1:
-                    emotion_intensity = 1
+                style_val = sanitize_style(str(item.get("style") or ""))
+                if spk_name == "旁白":
+                    # Drama 3 旁白一律保持平稳基线，防止起伏太大与音色漂移
+                    emotion_intensity = 0
+                    style_val = ""
                 parsed_line = {
                     "speaker_name": spk_name,
                     "character_id": char_id,
                     "source_text": src_txt,
                     "tts_text": tts_txt,
                     "emotion_zh": str(item.get("emotion_zh") or "").strip()[:40],
-                    "style": sanitize_style(str(item.get("style") or "")),
+                    "style": style_val,
                     "emotion_intensity": emotion_intensity,
                     "is_thought": 0,
                     "pause_after_ms": pause_ms,

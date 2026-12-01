@@ -74,6 +74,20 @@ export const SynthExport: React.FC<Props> = ({
     }
   };
 
+  const handleClearAudio = async (chapterIds: string[], label: string) => {
+    if (chapterIds.length === 0) return;
+    if (!confirm(`确定要删除「${label}」的所有已合成语音文件吗？（剧本台词会保留，状态重置为待合成）`)) {
+      return;
+    }
+    try {
+      const res = await api.clearChapterAudio(project.id, chapterIds);
+      await onRefreshAll();
+      alert(`已清空 ${res.cleared} 句已合成语音`);
+    } catch (e: unknown) {
+      alert((e as Error).message);
+    }
+  };
+
   const handleExport = async () => {
     if (formats.length === 0) {
       alert('请至少选择一种导出格式');
@@ -264,6 +278,18 @@ export const SynthExport: React.FC<Props> = ({
                 >
                   仅选已合成
                 </button>
+                <button
+                  type="button"
+                  disabled={
+                    selectedChapterIds.length === 0 ||
+                    !chapters.some((c) => selectedChapterIds.includes(c.id) && c.done_line_count > 0)
+                  }
+                  onClick={() => handleClearAudio(selectedChapterIds, `所选 ${selectedChapterIds.length} 章`)}
+                  className="inline-flex items-center gap-1 rounded border border-red-200 bg-white px-2 py-0.5 text-[11px] text-red-600 hover:bg-red-50 disabled:opacity-40"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  清空已选语音
+                </button>
               </div>
               <div className="flex items-center gap-1">
                 <input
@@ -330,6 +356,19 @@ export const SynthExport: React.FC<Props> = ({
                     <span>
                       {ch.done_line_count}/{ch.line_count} 句
                     </span>
+                    {ch.done_line_count > 0 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleClearAudio([ch.id], ch.title);
+                        }}
+                        title="删除本章所有已合成语音"
+                        className="rounded border border-red-200 bg-white px-1.5 py-0.5 text-[10px] text-red-600 hover:bg-red-50"
+                      >
+                        <Trash2 className="inline h-3 w-3" /> 清空语音
+                      </button>
+                    )}
                   </span>
                 </div>
               );

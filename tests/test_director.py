@@ -441,3 +441,53 @@ async def test_direct_chapters_streams_chunks_when_review_disabled(tmp_path, mon
         assert by_id[lid]["synth_status"] == "done"
         assert by_id[lid]["audio_path"] == "/tmp/fake.wav"
     assert final_lines[-1]["synth_status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_bracket_detection_narrator_clamp_and_divider_filter(tmp_path, monkeypatch):
+    from inkvoice import db
+    from inkvoice.llm.director import detect_dialogue_brackets, direct_chapters, is_non_speech_divider
+
+    hint = detect_dialogue_brackets("旁白。\n「你好啊！」\n『内心话』\n「再见！」\n于是我拉上纸门。")
+    assert "「…」" in hint
+    assert "旁白" in hint
+    assert is_non_speech_divider("★O★") is True
+    assert is_non_speech_divider("***") is True
+    assert is_non_speech_divider("你好啊") is False
+
+    monkeypatch.setenv("INKVOICE_DATA_DIR", str(tmp_path / "data"))
+    db.init_db()
+    db.update_settings({"llm_api_key": "sk-test", "llm_model": "mock-model"})
+    proj = db.create_project(title="轻小说规则测试")
+    p_dir = db.project_dir(proj["id"])
+    db.add_source_file_with_chapters(
+        proj["id"],
+        "a.txt",
+        "txt",
+        str(p_dir / "sources" / "a.txt"),
+        [{"volume_title": "", "title": "第一话", "raw_text": "「喂！」「怎么了？」\n于是我便咻砰！地拉上纸门。\n★O★"}],
+    )
+
+    prompts_seen: list[str] = []
+
+    async def fake_chat_json(self, system_prompt, user_prompt, temperature=0.2, max_tokens=4096):
+        prompts_seen.append(user_prompt)
+        return {
+            "lines": [
+                {"speaker": "旁白", "source_text": "于是我便咻砰！地拉上纸门。", "tts_text": "于是我便咻砰！地拉上纸门。", "emotion_zh": "紧张", "style": "panicked action", "emotion_intensity": 2, "pause_after_ms": 300},
+                {"speaker": "旁白", "source_text": "★O★", "tts_text": "★O★", "emotion_zh": "", "style": "", "emotion_intensity": 0, "pause_after_ms": 500},
+            ]
+        }
+
+    monkeypatch.setattr("inkvoice.llm.director.OpenAICompatibleClient.chat_json", fake_chat_json)
+    await direct_chapters(proj["id"], enable_review=False)
+
+    assert any("不在上述对话括号内" in p for p in prompts_seen)
+    saved = db.list_chapter_lines(db.list_chapters(proj["id"])[0]["id"])
+    # ★O★ 被过滤，只剩标题和旁白句；旁白强行压回 intensity=0、style=""，且停顿被拉长到 >=1000
+    assert len(saved) == 2
+    nar = saved[1]
+    assert nar["speaker_name"] == "旁白"
+    assert nar["emotion_intensity"] == 0
+    assert nar["style"] == ""
+    assert nar["pause_after_ms"] >= 1000

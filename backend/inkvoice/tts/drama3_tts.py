@@ -51,15 +51,15 @@ def _drama3_delivery_params(
         soft = _EXTREME_STYLE_WORDS_RE.sub("", clean_style)
         soft = re.sub(r"[,;]+", ",", soft)
         soft = re.sub(r"\s{2,}", " ", soft).strip(" ,;-")
-        direction = f"subtle, natural, keep reference voice consistent: {soft}" if soft else ""
-        return direction, 0.68, 0.78
+        direction = f"subtle, natural, keep reference voice consistent: {soft}" if soft else "subtle, natural, keep reference voice consistent"
+        return direction, 0.65, 0.76
 
     direction = (
         f"keep reference voice consistent, {clean_style}"
         if clean_style
         else "expressive, keep reference voice consistent"
     )
-    return direction, 0.78, 0.84
+    return direction, 0.74, 0.82
 
 
 def _load_voice_transcripts() -> dict[str, str]:
