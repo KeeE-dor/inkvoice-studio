@@ -152,11 +152,14 @@ def _prepare_chapter_lines(
     chapter: dict[str, Any],
     raw_lines: list[dict[str, Any]],
     narrator_char: dict[str, Any] | None,
+    *,
+    include_title: bool = True,
 ) -> list[dict[str, Any]]:
     merged = merge_consecutive_speaker_lines(raw_lines, max_chars=400)
     title_clean = (chapter.get("title") or "").strip()
     if (
-        merged
+        include_title
+        and merged
         and title_clean
         and title_clean not in (merged[0].get("source_text") or "")[: len(title_clean) + 6]
     ):
@@ -187,6 +190,7 @@ async def direct_chapters(
     progress_cb: ProgressCallback | None = None,
     cancel_event: asyncio.Event | None = None,
     on_chapter_done: Callable[[str], Awaitable[None] | None] | None = None,
+    on_chunk_done: Callable[[str], Awaitable[None] | None] | None = None,
 ) -> dict[str, Any]:
     project = db.get_project(project_id)
     if not project:
@@ -244,7 +248,10 @@ async def direct_chapters(
 
         await _emit(progress_cb, done_cnt, total, f"正在导演编排：{ch['title']}...")
         chunks = split_text_by_paragraphs(ch["raw_text"], max_chars=direct_chunk_chars)
-        logger.info("开始编排 [章 %d/%d] 《%s》 原文=%d字 共%d个片段", done_cnt + 1, total, ch["title"], len(ch["raw_text"] or ""), len(chunks))
+        streaming_chunks = (not enable_review) and (on_chunk_done is not None)
+        if streaming_chunks:
+            db.replace_chapter_lines(ch["id"], project_id, [])
+        logger.info("开始编排 [章 %d/%d] 《%s》 原文=%d字 共%d个片段%s", done_cnt + 1, total, ch["title"], len(ch["raw_text"] or ""), len(chunks), " (无审校·片段直推合成)" if streaming_chunks else "")
         chapter_lines: list[dict[str, Any]] = []
 
         for idx, chunk in enumerate(chunks, start=1):
@@ -323,6 +330,7 @@ async def direct_chapters(
             if coverage < 0.85:
                 warn_msg = f"片段{idx}原文覆盖率偏低({int(coverage*100)}%)，建议核对是否漏句"
 
+            chunk_parsed: list[dict[str, Any]] = []
             for li_idx, item in enumerate(chunk_lines):
                 if not isinstance(item, dict):
                     continue
@@ -340,34 +348,56 @@ async def direct_chapters(
                 emotion_intensity = max(0, min(2, raw_int))
                 if spk_name == "旁白" and emotion_intensity > 1:
                     emotion_intensity = 1
-                chapter_lines.append(
-                    {
-                        "speaker_name": spk_name,
-                        "character_id": char_id,
-                        "source_text": src_txt,
-                        "tts_text": tts_txt,
-                        "emotion_zh": str(item.get("emotion_zh") or "").strip()[:40],
-                        "style": sanitize_style(str(item.get("style") or "")),
-                        "emotion_intensity": emotion_intensity,
-                        "is_thought": 0,
-                        "pause_after_ms": pause_ms,
-                        "qc_warning": warn_msg if li_idx == 0 and warn_msg else "",
-                    }
+                parsed_line = {
+                    "speaker_name": spk_name,
+                    "character_id": char_id,
+                    "source_text": src_txt,
+                    "tts_text": tts_txt,
+                    "emotion_zh": str(item.get("emotion_zh") or "").strip()[:40],
+                    "style": sanitize_style(str(item.get("style") or "")),
+                    "emotion_intensity": emotion_intensity,
+                    "is_thought": 0,
+                    "pause_after_ms": pause_ms,
+                    "qc_warning": warn_msg if li_idx == 0 and warn_msg else "",
+                }
+                chunk_parsed.append(parsed_line)
+                chapter_lines.append(parsed_line)
+
+            if streaming_chunks:
+                chunk_prepared = _prepare_chapter_lines(
+                    ch, chunk_parsed, narrator_char, include_title=(idx == 1)
+                )
+                appended = db.append_chapter_lines(ch["id"], project_id, chunk_prepared)
+                total_saved_so_far = len(db.list_chapter_lines(ch["id"]))
+                logger.info("[%s] 已追加 %d 句并立即推送语音合成（本章累计 %d 句）", stage_tag, len(appended), total_saved_so_far)
+                if appended and on_chunk_done is not None:
+                    res = on_chunk_done(ch["id"])
+                    if asyncio.iscoroutine(res):
+                        await res
+                await _emit(
+                    progress_cb,
+                    done_cnt,
+                    total,
+                    f"正在导演编排：{ch['title']}（片段 {idx}/{len(chunks)}，已直推合成 {total_saved_so_far} 句）",
+                )
+            else:
+                # 每个片段编排完立即落盘缓存，网页端可实时刷出已生成的台词，中途中断也能保留进度
+                partial_lines = _prepare_chapter_lines(ch, chapter_lines, narrator_char)
+                db.replace_chapter_lines(ch["id"], project_id, partial_lines)
+                await _emit(
+                    progress_cb,
+                    done_cnt,
+                    total,
+                    f"正在导演编排：{ch['title']}（片段 {idx}/{len(chunks)}，已入库 {len(partial_lines)} 句）",
                 )
 
-            # 每个片段编排完立即落盘缓存，网页端可实时刷出已生成的台词，中途中断也能保留进度
-            partial_lines = _prepare_chapter_lines(ch, chapter_lines, narrator_char)
-            db.replace_chapter_lines(ch["id"], project_id, partial_lines)
-            await _emit(
-                progress_cb,
-                done_cnt,
-                total,
-                f"正在导演编排：{ch['title']}（片段 {idx}/{len(chunks)}，已入库 {len(partial_lines)} 句）",
-            )
-
-        final_lines = _prepare_chapter_lines(ch, chapter_lines, narrator_char)
-        saved_lines = db.replace_chapter_lines(ch["id"], project_id, final_lines)
-        db.update_chapter(ch["id"], script_status="done", synth_status="pending")
+        if streaming_chunks:
+            saved_lines = db.list_chapter_lines(ch["id"])
+            db.update_chapter(ch["id"], script_status="done")
+        else:
+            final_lines = _prepare_chapter_lines(ch, chapter_lines, narrator_char)
+            saved_lines = db.replace_chapter_lines(ch["id"], project_id, final_lines)
+            db.update_chapter(ch["id"], script_status="done", synth_status="pending")
         total_lines_created += len(saved_lines)
         done_cnt += 1
         i0 = sum(1 for ln in saved_lines if int(ln.get("emotion_intensity") or 0) == 0)

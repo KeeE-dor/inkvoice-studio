@@ -698,6 +698,44 @@ def replace_chapter_lines(chapter_id: str, project_id: str, lines: list[dict[str
     return list_chapter_lines(chapter_id)
 
 
+def append_chapter_lines(chapter_id: str, project_id: str, lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """向章节末尾追加新片段台词（保留已有台词与已合成音频），供无审校流式合成使用。"""
+    if not lines:
+        return []
+    now = utc_now_iso()
+    inserted_ids: list[str] = []
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT COALESCE(MAX(line_index), -1) AS max_idx FROM script_lines WHERE chapter_id = ?",
+            (chapter_id,),
+        ).fetchone()
+        start_idx = int(row["max_idx"]) + 1 if row else 0
+        for offset, line in enumerate(lines):
+            lid = line.get("id") or new_id("ln")
+            inserted_ids.append(lid)
+            conn.execute(
+                """
+                INSERT INTO script_lines (
+                    id, chapter_id, project_id, line_index, speaker_name, character_id,
+                    source_text, tts_text, emotion_zh, style, emotion_intensity, is_thought, pause_after_ms,
+                    audio_path, duration_ms, synth_status, qc_warning, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, 'pending', ?, ?)
+                """,
+                (
+                    lid, chapter_id, project_id, start_idx + offset,
+                    line["speaker_name"], line.get("character_id"),
+                    line["source_text"], line["tts_text"],
+                    line.get("emotion_zh", ""), line.get("style", ""),
+                    max(0, min(2, int(line.get("emotion_intensity") or 0))),
+                    1 if line.get("is_thought") else 0,
+                    int(line.get("pause_after_ms", 300)),
+                    line.get("qc_warning", ""), now,
+                ),
+            )
+    return [ln for ln in list_chapter_lines(chapter_id) if ln["id"] in set(inserted_ids)]
+
+
 def list_chapter_lines(chapter_id: str) -> list[dict[str, Any]]:
     with get_conn() as conn:
         rows = conn.execute(

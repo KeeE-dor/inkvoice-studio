@@ -210,12 +210,12 @@ async def one_click_generate(project_id: str, body: OneClickRequest | None = Non
         )
         target_ch_count = max(1, target_ch_count)
 
-        chapter_queue: asyncio.Queue[str | None] = asyncio.Queue()
+        chapter_queue: asyncio.Queue[tuple[str, bool] | None] = asyncio.Queue()
         directed_done = 0
         synth_done = 0
         cur_synth_ratio = 0.0
         latest_dir_msg = "准备编排剧本..."
-        latest_syn_msg = "等待首章编排完成..."
+        latest_syn_msg = "等待首个片段编排完成..." if not req.enable_review else "等待首章编排完成..."
 
         async def _emit_pipeline() -> None:
             dir_ratio = min(1.0, directed_done / target_ch_count)
@@ -245,7 +245,8 @@ async def one_click_generate(project_id: str, body: OneClickRequest | None = Non
                     enable_review=req.enable_review,
                     progress_cb=_dir_cb,
                     cancel_event=cancel,
-                    on_chapter_done=lambda cid: chapter_queue.put(cid),
+                    on_chapter_done=lambda cid: chapter_queue.put((cid, True)),
+                    on_chunk_done=(lambda cid: chapter_queue.put((cid, False))) if not req.enable_review else None,
                 )
             finally:
                 await chapter_queue.put(None)
@@ -260,9 +261,10 @@ async def one_click_generate(project_id: str, body: OneClickRequest | None = Non
                 await _emit_pipeline()
 
             while True:
-                cid = await chapter_queue.get()
-                if cid is None or cancel.is_set():
+                item = await chapter_queue.get()
+                if item is None or cancel.is_set():
                     break
+                cid, is_final = item
                 cur_synth_ratio = 0.0
                 await synthesize_project_chapters(
                     project_id,
@@ -271,8 +273,9 @@ async def one_click_generate(project_id: str, body: OneClickRequest | None = Non
                     progress_cb=_syn_cb,
                     cancel_event=cancel,
                 )
-                synth_done += 1
-                cur_synth_ratio = 0.0
+                if is_final:
+                    synth_done += 1
+                    cur_synth_ratio = 0.0
                 await _emit_pipeline()
 
         await cb(180, 1000, "[2~3/4 编排合成并行] 正在启动剧本编排与语音合成流水线...")

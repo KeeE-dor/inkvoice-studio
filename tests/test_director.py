@@ -354,3 +354,90 @@ async def test_llm_client_respects_custom_retries_and_fallback_toggle(monkeypatc
     res_c = await c3.chat_json("sys", "user")
     assert res_c == {"ok": True, "round": 2}
     assert called_c == ["m1", "m2", "m3", "m1", "m2", "m3"]
+
+
+@pytest.mark.asyncio
+async def test_direct_chapters_streams_chunks_when_review_disabled(tmp_path, monkeypatch):
+    from inkvoice import db
+    from inkvoice.llm.director import direct_chapters
+
+    monkeypatch.setenv("INKVOICE_DATA_DIR", str(tmp_path / "data"))
+    db.init_db()
+    db.update_settings(
+        {
+            "llm_base_url": "https://relay.example.com/v1",
+            "llm_api_key": "sk-test",
+            "llm_model": "mock-model",
+            "llm_direct_chunk_chars": "1000",
+        }
+    )
+
+    p1 = "甲" * 600
+    p2 = "乙" * 600
+    proj = db.create_project(title="流式测试")
+    p_dir = db.project_dir(proj["id"])
+    db.add_source_file_with_chapters(
+        proj["id"],
+        "a.txt",
+        "txt",
+        str(p_dir / "sources" / "a.txt"),
+        [{"volume_title": "", "title": "第一章 起航", "raw_text": f"{p1}\n\n{p2}"}],
+    )
+    ch_id = db.list_chapters(proj["id"])[0]["id"]
+
+    call_idx = 0
+
+    async def fake_chat_json(self, system_prompt, user_prompt, temperature=0.2, max_tokens=4096):
+        nonlocal call_idx
+        call_idx += 1
+        txt = p1 if call_idx == 1 else p2
+        return {
+            "lines": [
+                {
+                    "speaker": "旁白",
+                    "source_text": txt,
+                    "tts_text": txt,
+                    "emotion_zh": "平静",
+                    "style": "",
+                    "emotion_intensity": 0,
+                    "pause_after_ms": 300,
+                }
+            ]
+        }
+
+    monkeypatch.setattr("inkvoice.llm.director.OpenAICompatibleClient.chat_json", fake_chat_json)
+
+    events: list[tuple[str, int]] = []
+    first_chunk_line_ids: list[str] = []
+
+    def on_chunk_done(cid: str):
+        lines = db.list_chapter_lines(cid)
+        events.append(("chunk", len(lines)))
+        if len(events) == 1:
+            # 模拟第一段立刻被合成完成
+            for ln in lines:
+                first_chunk_line_ids.append(ln["id"])
+                db.update_script_line(ln["id"], synth_status="done", audio_path="/tmp/fake.wav", duration_ms=1200)
+
+    def on_chapter_done(cid: str):
+        events.append(("chapter", len(db.list_chapter_lines(cid))))
+
+    await direct_chapters(
+        proj["id"],
+        enable_review=False,
+        on_chunk_done=on_chunk_done,
+        on_chapter_done=on_chapter_done,
+    )
+
+    assert [e[0] for e in events] == ["chunk", "chunk", "chapter"]
+    assert events[0][1] == 2  # 章节标题 + 第一段
+    assert events[1][1] == 3  # 标题 + 第一段 + 第二段（不重复插标题）
+
+    final_lines = db.list_chapter_lines(ch_id)
+    assert len(final_lines) == 3
+    by_id = {ln["id"]: ln for ln in final_lines}
+    # 第一段已合成状态必须完好保留，不能被第二段覆盖
+    for lid in first_chunk_line_ids:
+        assert by_id[lid]["synth_status"] == "done"
+        assert by_id[lid]["audio_path"] == "/tmp/fake.wav"
+    assert final_lines[-1]["synth_status"] == "pending"
