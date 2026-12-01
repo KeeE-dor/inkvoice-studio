@@ -487,6 +487,7 @@ async def synthesize_project_chapters(
             eff_int = _effective_intensity(ln)
             eff_emo_zh = (ln.get("emotion_zh") or "").strip()
             try:
+                t_line = time.monotonic()
                 wav_bytes = await _call_synth_line(
                     text=ln["tts_text"],
                     voice_id=voice_id,
@@ -499,6 +500,7 @@ async def synthesize_project_chapters(
                 duration_ms, warn = check_audio_qc(wav_bytes, ln["tts_text"])
                 # 若声学 QC 触发异常（如漏读/截断；已内置静音重试的引擎跳过静音重录），自动换 seed 补录 1 次
                 if _should_retry_qc(client, warn):
+                    logger.warning("单句 QC 异常触发补录 line=%s speaker=%s warn=%s", ln["id"], ln.get("speaker_name"), warn)
                     retry_bytes = await _call_synth_line(
                         text=ln["tts_text"],
                         voice_id=voice_id,
@@ -514,6 +516,16 @@ async def synthesize_project_chapters(
                         wav_bytes, duration_ms, warn = retry_bytes, r_dur, r_warn
 
                 _persist_group_audio(p_dir, [ln], wav_bytes, duration_ms, warn)
+                logger.info(
+                    "合成完成 [%d/%d] 角色=%s 强度=%d 音频=%.1fs 耗时=%.1fs%s",
+                    completed + 1,
+                    total,
+                    ln.get("speaker_name") or "旁白",
+                    eff_int,
+                    duration_ms / 1000.0,
+                    time.monotonic() - t_line,
+                    f" warn={warn}" if warn else "",
+                )
                 if warn:
                     warnings_cnt += 1
             except asyncio.CancelledError:

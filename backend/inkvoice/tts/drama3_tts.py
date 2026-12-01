@@ -255,8 +255,19 @@ class Drama3TTSClient:
             if sub.status_code >= 400:
                 raise RuntimeError(f"Drama 3 提交任务失败 HTTP {sub.status_code}: {sub.text[:250]}")
             job_id = sub.json()["id"]
-            logger.info("Drama3 单句任务已提交 job=%s voice=%s chars=%d", job_id, voice_id, len(clean_text))
-            return await self._poll_job_wav(client, job_id)
+            t0 = time.monotonic()
+            logger.info(
+                "Drama3 提交 job=%s voice=%s chars=%d intensity=%d temp=%.2f dir=%r",
+                job_id,
+                voice_id,
+                len(clean_text),
+                emotion_intensity,
+                temperature,
+                direction[:80],
+            )
+            wav_bytes = await self._poll_job_wav(client, job_id)
+            logger.info("Drama3 完成 job=%s 耗时=%.1fs bytes=%d", job_id, time.monotonic() - t0, len(wav_bytes))
+            return wav_bytes
 
     async def _cancel_job_best_effort(self, client: httpx.AsyncClient, job_id: str) -> None:
         try:

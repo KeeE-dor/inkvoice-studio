@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import logging
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -17,17 +18,39 @@ from inkvoice.jobs import job_manager
 from inkvoice.routers import audio, cast, projects, script, settings
 
 
+class _QuietPollingAccessFilter(logging.Filter):
+    """过滤高频 200 OK GET 轮询访问日志，避免刷屏遮挡业务进度。"""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        if '"GET /api/' in msg and ('" 200 ' in msg or '" 304 ' in msg):
+            return False
+        return True
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s", datefmt="%H:%M:%S")
     root_logger = logging.getLogger("inkvoice")
     if not root_logger.handlers:
         handler = logging.StreamHandler()
-        handler.setFormatter(
-            logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s", datefmt="%H:%M:%S")
-        )
+        handler.setFormatter(fmt)
         root_logger.addHandler(handler)
+        log_dir = BASE_DIR / "data" / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        file_handler = RotatingFileHandler(
+            log_dir / "inkvoice.log",
+            maxBytes=5 * 1024 * 1024,
+            backupCount=3,
+            encoding="utf-8",
+        )
+        file_handler.setFormatter(fmt)
+        root_logger.addHandler(file_handler)
     root_logger.setLevel(logging.INFO)
     root_logger.propagate = False
+    access_logger = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, _QuietPollingAccessFilter) for f in access_logger.filters):
+        access_logger.addFilter(_QuietPollingAccessFilter())
     db.init_db()
     yield
 

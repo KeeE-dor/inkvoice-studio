@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from typing import Any, Awaitable, Callable
 
 from inkvoice import db
 from inkvoice.config import ALLOWED_INLINE_TAGS
 from inkvoice.llm.analyzer import split_text_by_paragraphs
-from inkvoice.llm.client import OpenAICompatibleClient, llm_kwargs_from_settings
+from inkvoice.llm.client import OpenAICompatibleClient, llm_kwargs_from_settings, llm_stage
+
+logger = logging.getLogger("inkvoice.director")
 from inkvoice.llm.prompts import (
     PASS_B1_SYSTEM,
     PASS_B2_SYSTEM,
@@ -241,31 +244,36 @@ async def direct_chapters(
 
         await _emit(progress_cb, done_cnt, total, f"正在导演编排：{ch['title']}...")
         chunks = split_text_by_paragraphs(ch["raw_text"], max_chars=direct_chunk_chars)
+        logger.info("开始编排 [章 %d/%d] 《%s》 原文=%d字 共%d个片段", done_cnt + 1, total, ch["title"], len(ch["raw_text"] or ""), len(chunks))
         chapter_lines: list[dict[str, Any]] = []
 
         for idx, chunk in enumerate(chunks, start=1):
             if cancel_event and cancel_event.is_set():
                 return {"cancelled": True, "chapters_directed": done_cnt}
 
-            raw_resp = await llm.chat_json(
-                PASS_B1_SYSTEM,
-                build_pass_b1_user(
-                    chapter_title=ch["title"],
-                    synopsis=ch.get("synopsis", ""),
-                    scene_mood=ch.get("scene_mood", ""),
-                    cast_list=characters,
-                    prev_lines=chapter_lines[-15:],
-                    chunk_text=chunk,
-                ),
-                temperature=0.2,
-                max_tokens=max_tokens,
-            )
+            stage_tag = f"PassB1 章{done_cnt + 1}/{total}《{ch['title']}》片段{idx}/{len(chunks)}"
+            with llm_stage(stage_tag):
+                raw_resp = await llm.chat_json(
+                    PASS_B1_SYSTEM,
+                    build_pass_b1_user(
+                        chapter_title=ch["title"],
+                        synopsis=ch.get("synopsis", ""),
+                        scene_mood=ch.get("scene_mood", ""),
+                        cast_list=characters,
+                        prev_lines=chapter_lines[-15:],
+                        chunk_text=chunk,
+                    ),
+                    temperature=0.2,
+                    max_tokens=max_tokens,
+                )
             chunk_lines = raw_resp.get("lines") if isinstance(raw_resp, dict) else (raw_resp if isinstance(raw_resp, list) else [])
             if not isinstance(chunk_lines, list):
                 chunk_lines = []
 
             coverage = check_verbatim_coverage(chunk, chunk_lines)
+            logger.info("[%s] 初排=%d句 原文覆盖率=%d%%", stage_tag, len(chunk_lines), int(coverage * 100))
             if coverage < 0.85:
+                logger.warning("[%s] 覆盖率 %d%% < 85%%，触发低温补充重排", stage_tag, int(coverage * 100))
                 # 覆盖率不足时触发一次补充重排，要求严格不遗漏任何原文
                 retry_prompt = (
                     build_pass_b1_user(
@@ -278,7 +286,8 @@ async def direct_chapters(
                     )
                     + f"\n\n【警告】上次输出仅覆盖了约 {int(coverage*100)}% 原文，请务必逐句覆盖全部正文，不可省略或概括！"
                 )
-                retry_resp = await llm.chat_json(PASS_B1_SYSTEM, retry_prompt, temperature=0.1, max_tokens=max_tokens)
+                with llm_stage(f"{stage_tag}·覆盖率重试"):
+                    retry_resp = await llm.chat_json(PASS_B1_SYSTEM, retry_prompt, temperature=0.1, max_tokens=max_tokens)
                 retry_lines = (
                     retry_resp.get("lines")
                     if isinstance(retry_resp, dict)
@@ -287,15 +296,17 @@ async def direct_chapters(
                 if isinstance(retry_lines, list) and check_verbatim_coverage(chunk, retry_lines) > coverage:
                     chunk_lines = retry_lines
                     coverage = check_verbatim_coverage(chunk, chunk_lines)
+                    logger.info("[%s] 重排后=%d句 覆盖率提升至 %d%%", stage_tag, len(chunk_lines), int(coverage * 100))
 
             if enable_review and chunk_lines:
                 try:
-                    reviewed = await llm.chat_json(
-                        PASS_B2_SYSTEM,
-                        build_pass_b2_user(cast_names, chunk_lines),
-                        temperature=0.1,
-                        max_tokens=max_tokens,
-                    )
+                    with llm_stage(f"PassB2 章{done_cnt + 1}/{total}《{ch['title']}》片段{idx}/{len(chunks)}审校"):
+                        reviewed = await llm.chat_json(
+                            PASS_B2_SYSTEM,
+                            build_pass_b2_user(cast_names, chunk_lines),
+                            temperature=0.1,
+                            max_tokens=max_tokens,
+                        )
                     rev_lines = (
                         reviewed.get("lines")
                         if isinstance(reviewed, dict)
@@ -303,9 +314,10 @@ async def direct_chapters(
                     )
                     if isinstance(rev_lines, list) and rev_lines and check_verbatim_coverage(chunk, rev_lines) >= coverage * 0.9:
                         chunk_lines = rev_lines
-                except Exception:
+                        logger.info("[PassB2 章%d/%d 片段%d/%d] 审校采用=%d句", done_cnt + 1, total, idx, len(chunks), len(chunk_lines))
+                except Exception as exc:
                     # 审校失败不影响主剧本落盘
-                    pass
+                    logger.warning("[PassB2 章%d/%d 片段%d/%d] 审校跳过: %s", done_cnt + 1, total, idx, len(chunks), str(exc)[:120])
 
             warn_msg = ""
             if coverage < 0.85:
@@ -358,6 +370,10 @@ async def direct_chapters(
         db.update_chapter(ch["id"], script_status="done", synth_status="pending")
         total_lines_created += len(saved_lines)
         done_cnt += 1
+        i0 = sum(1 for ln in saved_lines if int(ln.get("emotion_intensity") or 0) == 0)
+        i1 = sum(1 for ln in saved_lines if int(ln.get("emotion_intensity") or 0) == 1)
+        i2 = sum(1 for ln in saved_lines if int(ln.get("emotion_intensity") or 0) == 2)
+        logger.info("完成编排 [章 %d/%d] 《%s》 共%d句 (强度分布 0:%d / 1:%d / 2:%d)", done_cnt, total, ch["title"], len(saved_lines), i0, i1, i2)
         if on_chapter_done is not None:
             res = on_chapter_done(ch["id"])
             if asyncio.iscoroutine(res):

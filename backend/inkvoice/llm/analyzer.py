@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any, Awaitable, Callable
 
 from inkvoice import db
 from inkvoice.config import MINOR_ARCHETYPES, PREBUILT_VOICES
-from inkvoice.llm.client import OpenAICompatibleClient, llm_kwargs_from_settings
+from inkvoice.llm.client import OpenAICompatibleClient, llm_kwargs_from_settings, llm_stage
+
+logger = logging.getLogger("inkvoice.analyzer")
 from inkvoice.llm.prompts import (
     PASS_A1_BATCH_SYSTEM,
     PASS_A1_SYSTEM,
@@ -216,12 +219,13 @@ async def analyze_project(
             await analyze_solo(batch[0])
             return
 
-        data = await llm.chat_json(
-            PASS_A1_BATCH_SYSTEM,
-            build_pass_a1_batch_user(batch),
-            temperature=0.2,
-            max_tokens=max_tokens,
-        )
+        with llm_stage(f"PassA1 批量分析 {batch[0]['title']}~{batch[-1]['title']}({len(batch)}章)"):
+            data = await llm.chat_json(
+                PASS_A1_BATCH_SYSTEM,
+                build_pass_a1_batch_user(batch),
+                temperature=0.2,
+                max_tokens=max_tokens,
+            )
         chap_entries = data.get("chapters") if isinstance(data, dict) else []
         if not isinstance(chap_entries, list):
             chap_entries = []
@@ -269,17 +273,19 @@ async def analyze_project(
 
     refreshed_chapters = db.list_chapters(project_id, include_raw=False)
     merged_clues = _merge_character_clues(raw_clues)
-    cast_plan = await llm.chat_json(
-        PASS_A2_SYSTEM,
-        build_pass_a2_user(
-            book_title=project["title"],
-            narrator_pov=project.get("narrator_pov", "third_person"),
-            chapter_summaries=refreshed_chapters,
-            raw_clues=merged_clues,
-        ),
-        temperature=0.25,
-        max_tokens=max_tokens,
-    )
+    logger.info("PassA2 开始归并角色与选角：原始线索=%d -> 合并=%d", len(raw_clues), len(merged_clues))
+    with llm_stage(f"PassA2 全书选角《{project['title']}》"):
+        cast_plan = await llm.chat_json(
+            PASS_A2_SYSTEM,
+            build_pass_a2_user(
+                book_title=project["title"],
+                narrator_pov=project.get("narrator_pov", "third_person"),
+                chapter_summaries=refreshed_chapters,
+                raw_clues=merged_clues,
+            ),
+            temperature=0.25,
+            max_tokens=max_tokens,
+        )
 
     if isinstance(cast_plan, dict):
         genre = str(cast_plan.get("genre") or project.get("genre") or "").strip()

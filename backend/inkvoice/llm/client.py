@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import json
 import logging
 import re
@@ -12,6 +14,17 @@ from typing import Any
 from openai import APIConnectionError, APIError, APITimeoutError, AsyncOpenAI, BadRequestError, RateLimitError
 
 logger = logging.getLogger("inkvoice.llm")
+_LLM_LOG_STAGE: contextvars.ContextVar[str] = contextvars.ContextVar("inkvoice_llm_stage", default="")
+
+
+@contextlib.contextmanager
+def llm_stage(stage: str):
+    """为当前异步上下文设置 LLM 日志阶段标签，便于追踪章节与片段。"""
+    token = _LLM_LOG_STAGE.set(stage)
+    try:
+        yield
+    finally:
+        _LLM_LOG_STAGE.reset(token)
 
 THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
@@ -235,7 +248,19 @@ class OpenAICompatibleClient:
         max_attempts: int,
     ) -> Any:
         async with self.semaphore:
-            logger.info("LLM 请求 model=%s attempt=%d/%d", current_model, attempt + 1, max_attempts)
+            stage = _LLM_LOG_STAGE.get()
+            stage_prefix = f"[{stage}] " if stage else ""
+            prompt_chars = len(system_prompt) + len(user_prompt)
+            t0 = time.monotonic()
+            logger.info(
+                "%sLLM 请求 model=%s attempt=%d/%d prompt_chars=%d max_tokens=%d",
+                stage_prefix,
+                current_model,
+                attempt + 1,
+                max_attempts,
+                prompt_chars,
+                max_tokens,
+            )
             kwargs: dict[str, Any] = {
                 "model": current_model,
                 "messages": [
@@ -280,7 +305,16 @@ class OpenAICompatibleClient:
                 )
             result = extract_json_payload(content)
             self.last_used_model = current_model
-            logger.info("LLM 响应成功 model=%s chars=%d", current_model, len(content))
+            elapsed = time.monotonic() - t0
+            r_chars = sum(len(x) for x in reasoning_parts)
+            logger.info(
+                "%sLLM 响应成功 model=%s 耗时=%.1fs chars=%d reasoning=%d",
+                stage_prefix,
+                current_model,
+                elapsed,
+                len(content),
+                r_chars,
+            )
             return result
 
     async def chat_json(
