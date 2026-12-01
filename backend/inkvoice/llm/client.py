@@ -253,13 +253,18 @@ class OpenAICompatibleClient:
             prompt_chars = len(system_prompt) + len(user_prompt)
             t0 = time.monotonic()
             logger.info(
-                "%sLLM 请求 model=%s attempt=%d/%d prompt_chars=%d max_tokens=%d",
+                "%sLLM 请求 model=%s attempt=%d/%d prompt_chars=%d max_tokens=%d\n"
+                "--- [发送给 AI · SYSTEM] ---\n%s\n"
+                "--- [发送给 AI · USER] ---\n%s\n"
+                "--- [发送结束] ---",
                 stage_prefix,
                 current_model,
                 attempt + 1,
                 max_attempts,
                 prompt_chars,
                 max_tokens,
+                system_prompt,
+                user_prompt,
             )
             kwargs: dict[str, Any] = {
                 "model": current_model,
@@ -291,22 +296,27 @@ class OpenAICompatibleClient:
                 if r_piece:
                     reasoning_parts.append(r_piece)
             content = "".join(parts)
+            reasoning_text = "".join(reasoning_parts)
+            if reasoning_text:
+                logger.info("%s--- [AI 返回 · REASONING] ---\n%s\n--- [REASONING 结束] ---", stage_prefix, reasoning_text)
+            if content:
+                logger.info("%s--- [AI 返回 · CONTENT] ---\n%s\n--- [CONTENT 结束] ---", stage_prefix, content)
             if not content.strip():
-                if reasoning_parts:
+                if reasoning_text:
                     try:
-                        result = extract_json_payload("".join(reasoning_parts))
+                        result = extract_json_payload(reasoning_text)
                         self.last_used_model = current_model
-                        logger.info("LLM 从 reasoning_content 解析成功 model=%s", current_model)
+                        logger.info("%sLLM 从 reasoning_content 解析成功 model=%s", stage_prefix, current_model)
                         return result
                     except Exception:
                         pass
                 raise ValueError(
-                    f"模型返回空内容 (reasoning={sum(len(x) for x in reasoning_parts)}字，可能与 json_object 模式或 max_tokens={max_tokens} 不兼容)"
+                    f"模型返回空内容 (reasoning={len(reasoning_text)}字，可能与 json_object 模式或 max_tokens={max_tokens} 不兼容)"
                 )
             result = extract_json_payload(content)
             self.last_used_model = current_model
             elapsed = time.monotonic() - t0
-            r_chars = sum(len(x) for x in reasoning_parts)
+            r_chars = len(reasoning_text)
             logger.info(
                 "%sLLM 响应成功 model=%s 耗时=%.1fs chars=%d reasoning=%d",
                 stage_prefix,

@@ -257,13 +257,14 @@ class Drama3TTSClient:
             job_id = sub.json()["id"]
             t0 = time.monotonic()
             logger.info(
-                "Drama3 提交 job=%s voice=%s chars=%d intensity=%d temp=%.2f dir=%r",
+                "Drama3 提交 job=%s voice=%s intensity=%d temp=%.2f top_p=%.2f dir=%r text=%r",
                 job_id,
                 voice_id,
-                len(clean_text),
                 emotion_intensity,
                 temperature,
-                direction[:80],
+                top_p,
+                direction,
+                clean_text,
             )
             wav_bytes = await self._poll_job_wav(client, job_id)
             logger.info("Drama3 完成 job=%s 耗时=%.1fs bytes=%d", job_id, time.monotonic() - t0, len(wav_bytes))
