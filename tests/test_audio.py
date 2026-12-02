@@ -260,14 +260,16 @@ def test_emotion_intensity_params_and_inner_thought_sfx():
     assert "furious battle cry" in d2.lower()
     assert t2 > t1
 
-    # 2. 心理独白与高潮句不与普通句合并
+    # 2. 心理独白、高潮句与纯符号分隔行不与普通句合并
     lines = [
         {"id": "a1", "chapter_id": "ch1", "line_index": 0, "speaker_name": "女主", "voice_id": "v1", "tts_text": "你好。", "emotion_intensity": 0, "is_thought": 0},
         {"id": "a2", "chapter_id": "ch1", "line_index": 1, "speaker_name": "女主", "voice_id": "v1", "tts_text": "心里想的话。", "emotion_intensity": 0, "is_thought": 1},
         {"id": "a3", "chapter_id": "ch1", "line_index": 2, "speaker_name": "女主", "voice_id": "v1", "tts_text": "给我住手！", "emotion_intensity": 2, "is_thought": 0},
+        {"id": "a4", "chapter_id": "ch1", "line_index": 3, "speaker_name": "旁白", "voice_id": "v2", "tts_text": "★O★", "emotion_intensity": 0, "is_thought": 0},
+        {"id": "a5", "chapter_id": "ch1", "line_index": 4, "speaker_name": "旁白", "voice_id": "v2", "tts_text": "下一句正常旁白。", "emotion_intensity": 0, "is_thought": 0},
     ]
     groups = group_lines_for_same_speaker(lines, relax_style=True)
-    assert [[x["id"] for x in g] for g in groups] == [["a1"], ["a2"], ["a3"]]
+    assert [[x["id"] for x in g] for g in groups] == [["a1"], ["a2"], ["a3"], ["a4"], ["a5"]]
 
     # 3. 心理独白无损音效输出合法 WAV 且含柔和混响尾音
     dry = _make_sine_wav_bytes(duration_ms=400)

@@ -234,12 +234,14 @@ def group_lines_for_same_speaker(
                 (prev.get("style") or "").strip().lower() == (ln.get("style") or "").strip().lower()
             )
             same_prompt = (prev.get("voice_prompt") or "").strip() == (ln.get("voice_prompt") or "").strip()
+            no_divider = not is_non_speech_divider(prev.get("tts_text") or "") and not is_non_speech_divider(ln.get("tts_text") or "")
             limit_lines = narrator_max_lines if both_narrator else max_lines
             limit_chars = narrator_max_chars if both_narrator else max_chars
             can_merge = (
                 same_chapter
                 and contiguous
                 and no_scene_break
+                and no_divider
                 and same_voice
                 and same_thought
                 and same_intensity

@@ -182,7 +182,7 @@ def open_export_folder(project_id: str, body: OpenExportRequest | None = None) -
 
     if sys.platform.startswith("win"):
         if target_file is not None:
-            subprocess.Popen(["explorer", "/select,", str(target_file)])
+            subprocess.Popen(f'explorer /select,"{target_file}"')
         else:
             os.startfile(str(exports_dir))  # type: ignore[attr-defined]
     elif sys.platform == "darwin":
