@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -157,7 +160,36 @@ async def start_export(project_id: str, body: ExportRequest | None = None) -> di
 def get_exports(project_id: str) -> dict:
     if not db.get_project(project_id):
         raise HTTPException(status_code=404, detail="项目不存在")
-    return {"files": list_exported_files(project_id)}
+    exports_dir = (db.project_dir(project_id) / "exports").resolve()
+    return {"files": list_exported_files(project_id), "export_dir": str(exports_dir)}
+
+
+class OpenExportRequest(BaseModel):
+    filename: str | None = None
+
+
+@router.post("/projects/{project_id}/exports/open")
+def open_export_folder(project_id: str, body: OpenExportRequest | None = None) -> dict:
+    if not db.get_project(project_id):
+        raise HTTPException(status_code=404, detail="项目不存在")
+    exports_dir = (db.project_dir(project_id) / "exports").resolve()
+    exports_dir.mkdir(parents=True, exist_ok=True)
+    target_file: Path | None = None
+    if body and body.filename:
+        cand = (exports_dir / body.filename).resolve()
+        if cand.parent == exports_dir and cand.exists():
+            target_file = cand
+
+    if sys.platform.startswith("win"):
+        if target_file is not None:
+            subprocess.Popen(["explorer", "/select,", str(target_file)])
+        else:
+            os.startfile(str(exports_dir))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", "-R", str(target_file)] if target_file else ["open", str(exports_dir)])
+    else:
+        subprocess.Popen(["xdg-open", str(exports_dir)])
+    return {"ok": True, "path": str(target_file or exports_dir)}
 
 
 @router.get("/projects/{project_id}/exports/{filename}")

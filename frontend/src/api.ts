@@ -327,7 +327,13 @@ export const api = {
     }),
 
   listExports: (projectId: string) =>
-    requestJSON<{ files: ExportFile[] }>(`/api/projects/${projectId}/exports`),
+    requestJSON<{ files: ExportFile[]; export_dir?: string }>(`/api/projects/${projectId}/exports`),
+
+  openExportFolder: (projectId: string, filename?: string) =>
+    requestJSON<{ ok: boolean; path: string }>(`/api/projects/${projectId}/exports/open`, {
+      method: 'POST',
+      body: JSON.stringify(filename ? { filename } : {}),
+    }),
 
   listJobs: (projectId?: string) =>
     requestJSON<{ jobs: JobStatus[] }>(

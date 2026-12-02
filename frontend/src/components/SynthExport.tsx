@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Download, FileAudio, FolderPlus, Headphones, Layers, Play, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import { Download, FileAudio, FolderOpen, FolderPlus, Headphones, Layers, Play, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { api } from '../api';
 import type { Chapter, ExportFile, JobStatus, Project } from '../types';
 import { computeNextSelection } from '../utils/selection';
@@ -30,6 +30,7 @@ export const SynthExport: React.FC<Props> = ({
   const [mp3Bitrate, setMp3Bitrate] = useState('192k');
   const [m4bBitrate, setM4bBitrate] = useState('128k');
   const [exportsList, setExportsList] = useState<ExportFile[]>([]);
+  const [exportDir, setExportDir] = useState<string>('');
   const [exportMode, setExportMode] = useState<'default' | 'bundles'>('default');
   const [bundles, setBundles] = useState<ExportBundleDraft[]>([]);
   const [rangeInput, setRangeInput] = useState('1-5');
@@ -39,6 +40,7 @@ export const SynthExport: React.FC<Props> = ({
     try {
       const res = await api.listExports(project.id);
       setExportsList(res.files);
+      setExportDir(res.export_dir || '');
     } catch {
       // ignore
     }
@@ -637,11 +639,28 @@ export const SynthExport: React.FC<Props> = ({
 
         {/* 导出文件列表 */}
         <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
-          <div className="mb-3 flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-stone-800">已生成成品（{exportsList.length}）</h3>
-            <button onClick={loadExports} className="inline-flex items-center gap-1 text-xs text-amber-700 hover:underline">
-              <RefreshCw className="h-3 w-3" /> 刷新
-            </button>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-stone-800">已生成成品（{exportsList.length}）</h3>
+              {exportDir && (
+                <div className="mt-0.5 truncate text-[11px] text-stone-400" title={exportDir}>
+                  本地目录：{exportDir}
+                </div>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => api.openExportFolder(project.id).catch((e) => alert(e.message))}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                打开导出文件夹
+              </button>
+              <button onClick={loadExports} className="inline-flex items-center gap-1 text-xs text-amber-700 hover:underline">
+                <RefreshCw className="h-3 w-3" /> 刷新
+              </button>
+            </div>
           </div>
           {exportsList.length === 0 ? (
             <div className="py-6 text-center text-xs text-stone-400">暂无导出文件</div>
@@ -655,17 +674,29 @@ export const SynthExport: React.FC<Props> = ({
                   <div className="min-w-0 flex-1 pr-3">
                     <div className="truncate font-medium text-stone-800">{f.filename}</div>
                     <div className="text-[11px] text-stone-400">
-                      {(f.size_bytes / 1024 / 1024).toFixed(2)} MB · {f.ext.toUpperCase()}
+                      {(f.size_bytes / 1024 / 1024).toFixed(2)} MB · {f.ext.toUpperCase()} · 已保存在本地
                     </div>
                   </div>
-                  <a
-                    href={f.download_url}
-                    download={f.filename}
-                    className="inline-flex items-center gap-1 rounded-lg bg-white px-3 py-1.5 font-medium text-amber-700 shadow-2xs ring-1 ring-stone-200 hover:bg-amber-50"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    下载
-                  </a>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => api.openExportFolder(project.id, f.filename).catch((e) => alert(e.message))}
+                      className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1.5 font-medium text-stone-700 shadow-2xs ring-1 ring-stone-200 hover:bg-stone-100"
+                      title="在资源管理器中定位该文件"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5 text-amber-600" />
+                      定位
+                    </button>
+                    <a
+                      href={f.download_url}
+                      download={f.filename}
+                      className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1.5 font-medium text-amber-700 shadow-2xs ring-1 ring-stone-200 hover:bg-amber-50"
+                      title="另存副本到其他目录"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      另存
+                    </a>
+                  </div>
                 </div>
               ))}
             </div>
