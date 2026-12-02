@@ -468,9 +468,6 @@ async def synthesize_project_chapters(
         )
 
     def _effective_style(ln: dict[str, Any]) -> str:
-        # Drama 3 旁白不传杂乱的 direction，防止相邻旁白音色/语速漂移
-        if provider == "drama3" and (ln.get("speaker_name") or "").strip() == "旁白":
-            return ""
         return ln.get("style", "")
 
     def _effective_intensity(ln: dict[str, Any]) -> int:

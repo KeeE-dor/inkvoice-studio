@@ -491,10 +491,10 @@ async def test_bracket_detection_narrator_clamp_and_divider_filter(tmp_path, mon
 
     assert any("成对括号/引号内" in p for p in prompts_seen)
     saved = db.list_chapter_lines(db.list_chapters(proj["id"])[0]["id"])
-    # ★O★ 被过滤，只剩标题和旁白句；旁白强行压回 intensity=0、style=""，且停顿被拉长到 >=1000
+    # ★O★ 被过滤，只剩标题和旁白句；旁白最高压到 intensity=1（保留画面感但不过激），且停顿被拉长到 >=1000
     assert len(saved) == 2
     nar = saved[1]
     assert nar["speaker_name"] == "旁白"
-    assert nar["emotion_intensity"] == 0
-    assert nar["style"] == ""
+    assert nar["emotion_intensity"] == 1
+    assert nar["style"] == "panicked action"
     assert nar["pause_after_ms"] >= 1000

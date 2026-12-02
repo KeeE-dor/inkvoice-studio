@@ -36,23 +36,29 @@ def _drama3_delivery_params(
     level = max(0, min(2, int(emotion_intensity or 0)))
     clean_style = (style or "").strip()
 
-    if is_narrator or level <= 0:
+    if level <= 0:
         soft = _EXTREME_STYLE_WORDS_RE.sub("", clean_style)
         soft = re.sub(r"[,;]+", ",", soft)
         soft = re.sub(r"\s{2,}", " ", soft).strip(" ,;-")
         if is_narrator:
-            base = "calm, steady storytelling, keep reference voice consistent"
+            base = "natural storytelling, lively rhythm and clear phrasing, keep reference voice consistent"
+            temp, tp = 0.65, 0.78
         else:
             base = "natural, calm, keep reference voice consistent"
+            temp, tp = 0.62, 0.75
         direction = f"{base}: {soft}" if soft else base
-        return direction, (0.58 if is_narrator else 0.62), (0.72 if is_narrator else 0.75)
+        return direction, temp, tp
 
     if level == 1:
         soft = _EXTREME_STYLE_WORDS_RE.sub("", clean_style)
         soft = re.sub(r"[,;]+", ",", soft)
         soft = re.sub(r"\s{2,}", " ", soft).strip(" ,;-")
+        if is_narrator:
+            base = "engaging storytelling, natural inflection, keep reference voice consistent"
+            direction = f"{base}: {soft}" if soft else base
+            return direction, 0.70, 0.80
         direction = f"subtle, natural, keep reference voice consistent: {soft}" if soft else "subtle, natural, keep reference voice consistent"
-        return direction, 0.65, 0.76
+        return direction, 0.66, 0.77
 
     direction = (
         f"keep reference voice consistent, {clean_style}"

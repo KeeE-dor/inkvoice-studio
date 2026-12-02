@@ -427,10 +427,9 @@ async def direct_chapters(
                     raw_int = 0
                 emotion_intensity = max(0, min(2, raw_int))
                 style_val = sanitize_style(str(item.get("style") or ""))
-                if spk_name == "旁白":
-                    # Drama 3 旁白一律保持平稳基线，防止起伏太大与音色漂移
-                    emotion_intensity = 0
-                    style_val = ""
+                if spk_name == "旁白" and emotion_intensity > 1:
+                    # 旁白允许 0（平稳说书）和 1（适度画面感与起伏），仅限制不到 2（不嘶吼）
+                    emotion_intensity = 1
                 parsed_line = {
                     "speaker_name": spk_name,
                     "character_id": char_id,
