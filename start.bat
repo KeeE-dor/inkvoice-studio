@@ -43,18 +43,6 @@ if /I "%ACTIVE_TTS_PROVIDER%"=="drama3" (
             echo [Drama 3] Drama 3 Studio is already running on port 8879.
         )
     )
-) else if /I "%ACTIVE_TTS_PROVIDER%"=="openai_compatible" (
-    if exist "index-tts\openai_tts_server.py" (
-        if exist "index-tts\checkpoints\config.yaml" (
-            netstat -ano | findstr ":7861 " >nul 2>&1
-            if errorlevel 1 (
-                echo [IndexTTS] Starting local IndexTTS-2.5 API on http://127.0.0.1:7861/v1 ...
-                start "IndexTTS-2.5 Local API" /min cmd /c "cd /d ""%~dp0index-tts"" && set PYTHONUTF8=1 && set HF_ENDPOINT=https://hf-mirror.com && set INDEXTTS_USE_EMO_TEXT=1 && "".venv\Scripts\python.exe"" openai_tts_server.py"
-            ) else (
-                echo [IndexTTS] Local IndexTTS-2.5 API is already running on port 7861.
-            )
-        )
-    )
 )
 ".venv\Scripts\python.exe" -m inkvoice.launcher %*
 if errorlevel 1 (

@@ -49,7 +49,7 @@ def _load_indextts_local_voices() -> list[dict[str, str]]:
     import csv
     from inkvoice.config import BASE_DIR
 
-    voices_dir = BASE_DIR / "index-tts" / "voices"
+    voices_dir = BASE_DIR / "voices"
     if not voices_dir.is_dir():
         return []
 

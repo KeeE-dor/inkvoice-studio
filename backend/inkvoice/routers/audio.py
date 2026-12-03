@@ -88,15 +88,15 @@ _REF_MEDIA_TYPES = {
 
 
 def find_local_voice_ref_file(voice_id: str) -> Path | None:
-    """查找本地参考音色库（IndexTTS voices/ 与 Drama 3 ui_data/voices/）中的原始参考音频。"""
+    """查找本地参考音色库（voices/ 与 Drama 3 ui_data/voices/）中的原始参考音频。"""
     vid = (voice_id or "").strip()
     if not vid or "/" in vid or "\\" in vid or ".." in vid:
         return None
 
-    idx_dir = BASE_DIR / "index-tts" / "voices"
-    if idx_dir.is_dir():
+    voices_dir = BASE_DIR / "voices"
+    if voices_dir.is_dir():
         for ext in _REF_AUDIO_EXTS:
-            cand = idx_dir / f"{vid}{ext}"
+            cand = voices_dir / f"{vid}{ext}"
             if cand.is_file():
                 return cand
 

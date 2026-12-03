@@ -69,7 +69,7 @@ def _drama3_delivery_params(
 
 
 def _load_voice_transcripts() -> dict[str, str]:
-    csv_path = BASE_DIR / "index-tts" / "voices" / "音色对照表.csv"
+    csv_path = BASE_DIR / "voices" / "音色对照表.csv"
     out: dict[str, str] = {}
     if not csv_path.exists():
         return out

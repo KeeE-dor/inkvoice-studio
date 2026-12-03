@@ -363,8 +363,8 @@ async def auto_assign_voices(project_id: str, only_unassigned: bool = False) -> 
     if not pool:
         raise HTTPException(status_code=400, detail="当前所选 TTS 引擎没有可用音色，请先启动对应服务或同步音色。")
 
-    # 若存在本地 index-tts/voices/音色对照表.csv 且未覆盖 hints，补充简短特征提示
-    csv_path = BASE_DIR / "index-tts" / "voices" / "音色对照表.csv"
+    # 若存在本地 voices/音色对照表.csv 且未覆盖 hints，补充简短特征提示
+    csv_path = BASE_DIR / "voices" / "音色对照表.csv"
     if csv_path.exists() and provider in ("openai_compatible", "drama3"):
         try:
             with csv_path.open("r", encoding="utf-8-sig") as f:
