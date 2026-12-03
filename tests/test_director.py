@@ -498,3 +498,65 @@ async def test_bracket_detection_narrator_clamp_and_divider_filter(tmp_path, mon
     assert nar["emotion_intensity"] == 1
     assert nar["style"] == "panicked action"
     assert nar["pause_after_ms"] >= 1000
+
+
+@pytest.mark.asyncio
+async def test_next_preview_handles_mid_chunk_next_chapter_and_book_end(tmp_path, monkeypatch):
+    from inkvoice import db
+    from inkvoice.llm.director import direct_chapters
+
+    monkeypatch.setenv("INKVOICE_DATA_DIR", str(tmp_path / "data"))
+    db.init_db()
+    db.update_settings(
+        {
+            "llm_api_key": "sk-test",
+            "llm_model": "mock-model",
+            "llm_direct_chunk_chars": "1000",
+        }
+    )
+    proj = db.create_project(title="下文预览测试")
+    p_dir = db.project_dir(proj["id"])
+    p1 = "甲" * 600
+    p2 = "乙" * 600
+    ch2_text = "丙" * 80
+    db.add_source_file_with_chapters(
+        proj["id"],
+        "a.txt",
+        "txt",
+        str(p_dir / "sources" / "a.txt"),
+        [
+            {"volume_title": "", "title": "第一章", "raw_text": f"{p1}\n\n{p2}"},
+            {"volume_title": "", "title": "第二章", "raw_text": ch2_text},
+        ],
+    )
+
+    prompts_seen: list[str] = []
+
+    async def fake_chat_json(self, system_prompt, user_prompt, temperature=0.2, max_tokens=4096):
+        prompts_seen.append(user_prompt)
+        body = p1 if len(prompts_seen) == 1 else (p2 if len(prompts_seen) == 2 else ch2_text)
+        return {
+            "lines": [
+                {
+                    "speaker": "旁白",
+                    "source_text": body,
+                    "tts_text": body,
+                    "emotion_zh": "平静",
+                    "style": "",
+                    "emotion_intensity": 0,
+                    "pause_after_ms": 300,
+                }
+            ]
+        }
+
+    monkeypatch.setattr("inkvoice.llm.director.OpenAICompatibleClient.chat_json", fake_chat_json)
+    await direct_chapters(proj["id"], enable_review=False)
+
+    assert len(prompts_seen) == 3
+    # 1) 第一章片段1 -> 附带片段2开头（乙）
+    assert "乙乙乙" in prompts_seen[0]
+    # 2) 第一章最后一片段 -> 附带第二章开头（丙）并标明本章已至结尾
+    assert "本章已至结尾；以下为下一章《第二章》开头仅供参考" in prompts_seen[1]
+    assert "丙丙丙" in prompts_seen[1]
+    # 3) 全书最后一章最后一片段 -> 标明无后续正文
+    assert "本章已至结尾，无后续正文" in prompts_seen[2]

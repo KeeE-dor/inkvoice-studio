@@ -303,6 +303,10 @@ async def direct_chapters(
     total = len(chapters)
     done_cnt = 0
     total_lines_created = 0
+    next_chapter_by_id: dict[str, dict[str, Any]] = {}
+    for pos, item in enumerate(all_chapters):
+        if pos + 1 < len(all_chapters):
+            next_chapter_by_id[item["id"]] = all_chapters[pos + 1]
 
     for ch in chapters:
         if cancel_event and cancel_event.is_set():
@@ -330,6 +334,16 @@ async def direct_chapters(
             if cancel_event and cancel_event.is_set():
                 return {"cancelled": True, "chapters_directed": done_cnt}
 
+            if idx < len(chunks):
+                next_preview = chunks[idx][:400].strip()
+            else:
+                next_ch = next_chapter_by_id.get(ch["id"])
+                next_ch_raw = (next_ch.get("raw_text") or "").strip()[:300] if next_ch else ""
+                if next_ch and next_ch_raw:
+                    next_preview = f"（本章已至结尾；以下为下一章《{next_ch['title']}》开头仅供参考）\n{next_ch_raw}"
+                else:
+                    next_preview = ""
+
             stage_tag = f"PassB1 章{done_cnt + 1}/{total}《{ch['title']}》片段{idx}/{len(chunks)}"
             with llm_stage(stage_tag):
                 raw_resp = await llm.chat_json(
@@ -342,6 +356,7 @@ async def direct_chapters(
                         prev_lines=chapter_lines[-15:],
                         chunk_text=chunk,
                         bracket_hint=bracket_hint,
+                        next_preview=next_preview,
                     ),
                     temperature=0.2,
                     max_tokens=max_tokens,
@@ -364,6 +379,7 @@ async def direct_chapters(
                         prev_lines=chapter_lines[-15:],
                         chunk_text=chunk,
                         bracket_hint=bracket_hint,
+                        next_preview=next_preview,
                     )
                     + f"\n\n【警告】上次输出仅覆盖了约 {int(coverage*100)}% 原文，请务必逐句覆盖全部正文，不可省略或概括！"
                 )

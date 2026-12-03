@@ -200,6 +200,7 @@ def build_pass_b1_user(
     prev_lines: list[dict[str, Any]],
     chunk_text: str,
     bracket_hint: str = "",
+    next_preview: str = "",
 ) -> str:
     cast_str = "\n".join(
         f"- {c['canonical_name']}（{c['gender']}，{c.get('age_group', '')}，别名：{','.join(c.get('aliases') or []) or '无'}，性格：{c.get('personality', '')}）"
@@ -214,6 +215,11 @@ def build_pass_b1_user(
         else "（本章起始）"
     )
     bracket_section = f"本章对话括号特征：\n{bracket_hint}\n\n" if bracket_hint else ""
+    next_section = (
+        f"=== 紧邻下文参考（只读，用于辅助判断本段末尾说话人与情绪，绝对不要把下文编排进本次输出 JSON！） ===\n{next_preview}\n\n"
+        if next_preview
+        else "=== 紧邻下文参考 ===\n（本章已至结尾，无后续正文）\n\n"
+    )
     return (
         f"章节：《{chapter_title}》\n"
         f"本章剧情梗概：{synopsis or '暂无'}\n"
@@ -221,8 +227,9 @@ def build_pass_b1_user(
         f"{bracket_section}"
         f"本剧演员表：\n{cast_str}\n\n"
         f"紧邻上文最后几句剧本（用于衔接对话轮次与当前叙事视角）：\n{prev_str}\n\n"
-        f"待编排的正文片段：\n{chunk_text}\n\n"
-        "请逐句编排为表演剧本，输出 JSON："
+        f"=== 待编排的正文片段（仅编排以下正文） ===\n{chunk_text}\n\n"
+        f"{next_section}"
+        "请逐句编排上方【待编排的正文片段】为表演剧本（切勿包含下文参考），输出 JSON："
     )
 
 
