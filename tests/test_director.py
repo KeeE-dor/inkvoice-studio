@@ -77,6 +77,9 @@ def test_sanitize_style_truncates_long_blocks():
     long_style = "word " * 30
     cleaned = sanitize_style(long_style)
     assert len(cleaned) <= 80
+    assert sanitize_style("daily routine") == ""
+    assert sanitize_style("Ordinary Tone.") == ""
+    assert sanitize_style("rushed, breathless, slightly raised pitch") == "rushed, breathless, slightly raised pitch"
 
 
 def test_check_verbatim_coverage():

@@ -164,15 +164,28 @@ PASS_B1_SYSTEM = """你是一位顶级的中文有声剧配音导演。你正在
    - 主要依靠中文标点（`……`、`——`、`！？`）控制语调起伏和停顿；仅在确实需要叹息、笑声或气口的地方极少点缀 **Drama 3 原生白名单人声标签**（每句最多 1 个）：
      `<short pause>`, `<long pause>`, `<breath>`, `<heavy breath>`, `<sigh>`, `<laugh>`, `<chuckle>`, `<gasp>`, `<sob>`, `<cry>`, `<cough>`, `<throat-clearing>`, `<whispers>`, `<groan>`, `<grunt>`, `<tsk>`, `<snicker>`, `<pant>`
    - 严禁编造非白名单音效标签（如 `<footsteps>` `<door slam>`）。
-4. **有说书人感染力的 Drama 3 情绪分级 (`emotion_zh`、`style`、`emotion_intensity`)**：
+4. **声学四维 Drama 3 情绪与表演指令 (`emotion_zh`、`style`、`emotion_intensity`)**：
    - **旁白（有声书说书人，切忌机器棒读）**：
      - 客观交代时间/地点/平实过渡用 `0`（`style` 留空 `""`，Drama 3 会自动给到自然的说书人节奏）；
-     - 遇到**心理吐槽、搞笑反差、紧张动作、悬疑氛围或画面感较强的描写**，旁白**应当标为 `1`** 并附上温和英文节奏/氛围词（如 `"engaging, slightly playful"`, `"tense, brisk pacing"`, `"warm, vivid storytelling"`），让说书人带出抑扬顿挫！旁白最高不超过 `1`（不嘶吼）。
+     - 遇到**心理吐槽、搞笑反差、紧张动作、悬疑氛围或画面感较强的描写**，旁白**应当标为 `1`** 并附上温和英文声学词（如 `"engaging, brisk pace"`, `"dry deadpan, slow cadence"`, `"warm, vivid storytelling"`），旁白最高不超过 `1`（不嘶吼）。
    - **角色台词 3 档分配**：
-     - `0`（自然克制，约 **65%~75%**）：普通日常对话与平稳陈述，此时 `style` 留空 `""`。
-     - `1`（适度起伏，约 **20%~30%**）：确有情绪态度或语气转折的对话（撒娇、委屈、调侃、紧张、吃惊追问），给 2~5 个柔和英文词（如 `"gentle and warm"`, `"slightly teasing tone"`, `"tense whisper"`）。
+     - `0`（自然克制，约 **65%~75%**）：普通日常对话与平稳陈述，此时 `style` 必须留空 `""`。
+     - `1`（适度起伏，约 **20%~30%**）：确有情绪态度或语气转折的对话（撒娇、委屈、调侃、紧张、吃惊追问），必填具体的声学表演词。
      - `2`（高能爆发，仅 **1~3%**）：仅用于真正情绪积累到顶点的崩溃痛哭、怒吼质问、生死对峙。
-   - `style`：写给 Drama 3 的简短英文语气词（2~5 个词），强度 `0` 时必须留空 `""`。
+   - **【核心】如何写出 Drama 3 真正听得懂的 `style`（声学四维法 + 结合角色人设）**：
+     - `style` 负责整句基调（2~6 个英文词），必须描述**可发声的声学特征**，可从以下 4 维组合：
+       1. **语速节奏**：`brisk pace`, `slow and lingering`, `rushed, stumbling`, `hesitant`
+       2. **音量气声**：`soft whisper`, `breathy`, `low and restrained`, `bright and crisp`
+       3. **语调起伏**：`rising skeptical tone`, `dry deadpan`, `trailing off`, `playful upward lilt`
+       4. **情绪底色**：`teasing`, `flustered`, `relieved`, `wry`, `bitter`
+     - **结合人设差异化**：同样是生气，傲娇少女用 `"flustered, sharp, pouting"`，沉稳反派用 `"cold, low, slow and menacing"`；天然呆用 `"light, airy, cheerful"`，稳重长辈用 `"warm, measured"`。
+     - **句内转折配合标点与气口**：`style` 管整句基调，句内前半平静后半转折请用中文标点（`……`、`——`、`！？`）+ 最多 1 个 `<short pause>` / `<gasp>` / `<chuckle>` 实现。
+     - **严禁写空泛/剧情抽象词**（禁止 `daily routine`, `ordinary tone`, `normal`, `panicked action`, `cute tone` 这类无法发声的词）：
+       - ❌ `"daily routine"` / `"ordinary tone"` → ✅ `""`（留空走基线）
+       - ❌ `"panicked action"` → ✅ `"rushed, breathless, slightly raised pitch"`
+       - ❌ `"sad"` → ✅ `"soft, hesitant, voice trailing off"`
+       - ❌ `"angry"`（傲娇少女） → ✅ `"flustered, sharp, pouting"`
+       - ❌ `"angry"`（沉稳反派） → ✅ `"cold, low, slow and menacing"`
 5. **停顿时长 (`pause_after_ms`)**：
    - 同一角色连贯台词：`150~250`；旁白与对话切换：`280~420`；段落收尾：`500~800`；若原文出现空行/分隔符（如 `***`、`---`、`★O★`）或明显转场，设为 `1000~1400`。
 
@@ -238,7 +251,7 @@ PASS_B2_SYSTEM = """你是一位严苛的中文有声剧审校导演。你将收
 1. **说话人归属错误**：结合对话引号/括号规律，把“他冷冷说道”、第一人称动作/心理叙述等非对话句从角色改回“旁白”；把真正开口的台词从“旁白”修正为对应角色。
 2. **对话+动作未拆开**：如果某一条 `tts_text` 里同时包含角色的台词和“某某说道/笑了笑”等旁白描述，必须拆分成一条角色台词 + 一条旁白。
 3. **非白名单或过度标签**：确保 `<...>` 仅限标准人声动作标签（如 `<sigh>`, `<laugh>`, `<chuckle>`, `<gasp>`, `<breath>`, `<short pause>`, `<long pause>`, `<sob>`, `<whispers>`），不得出现中文标签或环境音效标签。
-4. **`style` 与 `emotion_intensity` 合规（适配 Drama 3）**：`旁白` 最高不超过 `1`（客观过渡设为 `0`、有吐槽/画面感/紧张氛围的旁白保留 `1` 与温和英文词）；日常平实对话设为 `0` 并置空 `style`，有情绪起伏的对话保留 `1`，勿滥用 `2`。
+4. **`style` 与 `emotion_intensity` 合规（适配 Drama 3 声学四维）**：`旁白` 最高不超过 `1`（客观过渡设为 `0`、有吐槽/画面感/紧张氛围的旁白保留 `1` 与具体声学词）；日常平实对话设为 `0` 并置空 `style`；将 `daily routine`、`ordinary tone`、`panicked action`、`normal` 等空泛词改写为具体可发声的语速/音量/语调词或置空 `""`，勿滥用 `2`。
 5. **绝对禁止删减台词或改动原意**。
 
 输入是什么结构，修正后请原样返回相同结构的 JSON：

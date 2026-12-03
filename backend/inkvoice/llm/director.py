@@ -112,11 +112,28 @@ def sanitize_tts_text(text: str) -> str:
     return re.sub(r"\s{2,}", " ", cleaned).strip()
 
 
+_VAGUE_STYLES = {
+    "daily routine",
+    "ordinary tone",
+    "normal",
+    "normal tone",
+    "plain",
+    "plain tone",
+    "neutral",
+    "neutral tone",
+    "calm tone",
+    "regular tone",
+    "default",
+}
+
+
 def sanitize_style(style: str) -> str:
-    """确保 style 简短有效，避免长段文字导致音色漂移。"""
+    """确保 style 简短有效，清除无意义的空泛抽象词，避免长段文字导致音色漂移。"""
     if not style:
         return ""
     s = " ".join(style.strip().split())
+    if s.lower().strip(" .,;:-") in _VAGUE_STYLES:
+        return ""
     if len(s) > 80:
         s = s[:80].rsplit(" ", 1)[0]
     return s
