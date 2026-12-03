@@ -320,8 +320,11 @@ async def direct_chapters(
     total = len(chapters)
     done_cnt = 0
     total_lines_created = 0
+    prev_chapter_by_id: dict[str, dict[str, Any]] = {}
     next_chapter_by_id: dict[str, dict[str, Any]] = {}
     for pos, item in enumerate(all_chapters):
+        if pos > 0:
+            prev_chapter_by_id[item["id"]] = all_chapters[pos - 1]
         if pos + 1 < len(all_chapters):
             next_chapter_by_id[item["id"]] = all_chapters[pos + 1]
 
@@ -351,6 +354,22 @@ async def direct_chapters(
             if cancel_event and cancel_event.is_set():
                 return {"cancelled": True, "chapters_directed": done_cnt}
 
+            prev_preview = ""
+            if not chapter_lines:
+                prev_ch = prev_chapter_by_id.get(ch["id"])
+                if prev_ch:
+                    prev_ch_lines = db.list_chapter_lines(prev_ch["id"])
+                    if prev_ch_lines:
+                        tail_lines = "\n".join(
+                            f"[{ln['speaker_name']}]({ln.get('emotion_zh', '')}): {ln['source_text']}"
+                            for ln in prev_ch_lines[-10:]
+                        )
+                        prev_preview = f"（本章起始；以下为上一章《{prev_ch['title']}》末尾剧本仅供参考）\n{tail_lines}"
+                    else:
+                        prev_raw = (prev_ch.get("raw_text") or "").strip()[-400:]
+                        if prev_raw:
+                            prev_preview = f"（本章起始；以下为上一章《{prev_ch['title']}》结尾原文仅供参考）\n{prev_raw}"
+
             if idx < len(chunks):
                 next_preview = chunks[idx][:400].strip()
             else:
@@ -373,6 +392,7 @@ async def direct_chapters(
                         prev_lines=chapter_lines[-15:],
                         chunk_text=chunk,
                         bracket_hint=bracket_hint,
+                        prev_preview=prev_preview,
                         next_preview=next_preview,
                     ),
                     temperature=0.2,
@@ -396,6 +416,7 @@ async def direct_chapters(
                         prev_lines=chapter_lines[-15:],
                         chunk_text=chunk,
                         bracket_hint=bracket_hint,
+                        prev_preview=prev_preview,
                         next_preview=next_preview,
                     )
                     + f"\n\n【警告】上次输出仅覆盖了约 {int(coverage*100)}% 原文，请务必逐句覆盖全部正文，不可省略或概括！"

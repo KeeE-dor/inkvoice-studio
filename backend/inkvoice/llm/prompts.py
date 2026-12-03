@@ -213,20 +213,22 @@ def build_pass_b1_user(
     prev_lines: list[dict[str, Any]],
     chunk_text: str,
     bracket_hint: str = "",
+    prev_preview: str = "",
     next_preview: str = "",
 ) -> str:
     cast_str = "\n".join(
         f"- {c['canonical_name']}（{c['gender']}，{c.get('age_group', '')}，别名：{','.join(c.get('aliases') or []) or '无'}，性格：{c.get('personality', '')}）"
         for c in cast_list[:50]
     )
-    prev_str = (
-        "\n".join(
+    if prev_lines:
+        prev_str = "\n".join(
             f"[{ln['speaker_name']}]({ln.get('emotion_zh', '')}): {ln['source_text']}"
             for ln in prev_lines[-15:]
         )
-        if prev_lines
-        else "（本章起始）"
-    )
+    elif prev_preview:
+        prev_str = prev_preview
+    else:
+        prev_str = "（全书起始，无上文）"
     bracket_section = f"本章对话括号特征：\n{bracket_hint}\n\n" if bracket_hint else ""
     next_section = (
         f"=== 紧邻下文参考（只读，用于辅助判断本段末尾说话人与情绪，绝对不要把下文编排进本次输出 JSON！） ===\n{next_preview}\n\n"
@@ -239,10 +241,10 @@ def build_pass_b1_user(
         f"场景情绪基调：{scene_mood or '自然'}\n\n"
         f"{bracket_section}"
         f"本剧演员表：\n{cast_str}\n\n"
-        f"紧邻上文最后几句剧本（用于衔接对话轮次与当前叙事视角）：\n{prev_str}\n\n"
+        f"=== 紧邻上文参考（只读，用于衔接对话轮次与当前叙事视角，绝对不要重复编排！） ===\n{prev_str}\n\n"
         f"=== 待编排的正文片段（仅编排以下正文） ===\n{chunk_text}\n\n"
         f"{next_section}"
-        "请逐句编排上方【待编排的正文片段】为表演剧本（切勿包含下文参考），输出 JSON："
+        "请逐句编排上方【待编排的正文片段】为表演剧本（切勿重复包含上文或下文参考），输出 JSON："
     )
 
 

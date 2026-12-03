@@ -556,10 +556,13 @@ async def test_next_preview_handles_mid_chunk_next_chapter_and_book_end(tmp_path
     await direct_chapters(proj["id"], enable_review=False)
 
     assert len(prompts_seen) == 3
-    # 1) 第一章片段1 -> 附带片段2开头（乙）
+    # 1) 第一章片段1 -> 全书起始无上文，附带片段2开头（乙）
+    assert "全书起始，无上文" in prompts_seen[0]
     assert "乙乙乙" in prompts_seen[0]
     # 2) 第一章最后一片段 -> 附带第二章开头（丙）并标明本章已至结尾
     assert "本章已至结尾；以下为下一章《第二章》开头仅供参考" in prompts_seen[1]
     assert "丙丙丙" in prompts_seen[1]
-    # 3) 全书最后一章最后一片段 -> 标明无后续正文
+    # 3) 第二章开头 -> 自动附带上一章《第一章》末尾剧本作为上文参考，且标明全书已至结尾无后续正文
+    assert "上一章《第一章》末尾剧本仅供参考" in prompts_seen[2]
+    assert "乙乙乙" in prompts_seen[2]
     assert "本章已至结尾，无后续正文" in prompts_seen[2]
