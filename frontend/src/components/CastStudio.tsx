@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -15,6 +15,7 @@ import {
 import { api } from '../api';
 import type { Chapter, Character, JobStatus, PlayTrack, PrebuiltVoice, Project } from '../types';
 import { computeNextSelection } from '../utils/selection';
+import { VoiceSearchSelect, type VoiceOption } from './VoiceSearchSelect';
 
 interface Props {
   project: Project;
@@ -199,6 +200,41 @@ export const CastStudio: React.FC<Props> = ({
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
+
+  const voiceOptions = useMemo<VoiceOption[]>(() => {
+    const opts: VoiceOption[] = [];
+    if (ttsProvider === 'drama3' && (drama3Voices.length > 0 || customVoicePool.length > 0)) {
+      for (const dv of drama3Voices) {
+        opts.push({ value: dv.id, label: dv.name, group: 'Drama 3 音色库', searchText: `${dv.name} ${dv.id}` });
+      }
+      for (const cv of customVoicePool) {
+        if (!drama3Voices.some((dv) => dv.id === cv)) {
+          opts.push({ value: cv, label: cv, group: 'Drama 3 音色库', searchText: cv });
+        }
+      }
+    }
+    if (ttsProvider === 'openai_compatible' && (indexttsVoices.length > 0 || customVoicePool.length > 0)) {
+      for (const iv of indexttsVoices) {
+        opts.push({ value: iv.id, label: iv.name, group: '本地标注音色库', searchText: `${iv.name} ${iv.id}` });
+      }
+      for (const cv of customVoicePool) {
+        if (!indexttsVoices.some((iv) => iv.id === cv) && (indexttsVoices.length === 0 || !/^[0-9a-f]{8}-/i.test(cv))) {
+          opts.push({ value: cv, label: cv, group: '本地标注音色库', searchText: cv });
+        }
+      }
+    }
+    if (ttsProvider === 'gemini_native' || ttsProvider === 'gemini_relay' || !ttsProvider) {
+      for (const pv of prebuiltVoices) {
+        const label = `${pv.name} (${pv.gender === 'male' ? '男' : '女'}·${pv.style})`;
+        opts.push({ value: pv.id, label, group: 'Gemini 预置音色', searchText: `${label} ${pv.desc || ''}` });
+      }
+    }
+    for (const ov of openaiVoices) {
+      const label = `${ov.name} (${ov.style})`;
+      opts.push({ value: ov.id, label, group: 'OpenAI 标准音色', searchText: `${label} ${ov.desc || ''}` });
+    }
+    return opts;
+  }, [ttsProvider, drama3Voices, indexttsVoices, customVoicePool, prebuiltVoices, openaiVoices]);
 
   return (
     <div className="space-y-6">
@@ -547,87 +583,27 @@ export const CastStudio: React.FC<Props> = ({
                       <option value="female">女声 (female)</option>
                       <option value="neutral">中性 (neutral)</option>
                     </select>
-                    <select
-                      value={
-                        [
-                          ...customVoicePool,
-                          ...drama3Voices.map((v) => v.id),
-                        ...indexttsVoices.map((v) => v.id),
-                          ...prebuiltVoices.map((v) => v.id),
-                          ...openaiVoices.map((v) => v.id),
-                        ].includes(ch.voice_id)
-                          ? ch.voice_id
-                          : ''
+                    <VoiceSearchSelect
+                      value={ch.voice_id}
+                      placeholder={
+                        isDesigned
+                          ? '当前使用 Voice Design 定制音色'
+                          : isOpenAITTS
+                          ? `搜索或选择音色（当前: ${ch.voice_id || '未指定'}）`
+                          : ch.voice_id
+                          ? `搜索音色（当前: ${ch.voice_id}）`
+                          : '搜索或切换音色...'
                       }
-                      onChange={(e) => {
-                        if (e.target.value) {
+                      options={voiceOptions}
+                      onChange={(nextId) => {
+                        if (nextId) {
                           handleUpdateField(ch.id, {
                             voice_source: 'prebuilt',
-                            voice_id: e.target.value,
+                            voice_id: nextId,
                           });
                         }
                       }}
-                      className="rounded-lg border border-stone-200 px-2 py-1.5"
-                    >
-                      <option value="">
-                        {isDesigned
-                          ? '当前使用 Voice Design 定制音色'
-                          : isOpenAITTS
-                          ? `选择音色（当前: ${ch.voice_id || '未指定'}）`
-                          : '切换预置音色...'}
-                      </option>
-                      {ttsProvider === 'drama3' && (drama3Voices.length > 0 || customVoicePool.length > 0) && (
-                        <optgroup label="Drama 3 音色库">
-                          {drama3Voices.map((dv) => (
-                            <option key={`d3-${dv.id}`} value={dv.id}>
-                              {dv.name}
-                            </option>
-                          ))}
-                          {customVoicePool
-                            .filter((cv) => !drama3Voices.some((dv) => dv.id === cv))
-                            .map((cv) => (
-                              <option key={`d3c-${cv}`} value={cv}>
-                                {cv}
-                              </option>
-                            ))}
-                        </optgroup>
-                      )}
-                      {ttsProvider === 'openai_compatible' && (indexttsVoices.length > 0 || customVoicePool.length > 0) && (
-                        <optgroup label="IndexTTS 本地标注音色库">
-                          {indexttsVoices.map((iv) => (
-                            <option key={`it-${iv.id}`} value={iv.id}>
-                              {iv.name}
-                            </option>
-                          ))}
-                          {customVoicePool
-                            .filter((cv) => !indexttsVoices.some((iv) => iv.id === cv))
-                            .filter((cv) => indexttsVoices.length === 0 || !/^[0-9a-f]{8}-/i.test(cv))
-                            .map((cv) => (
-                              <option key={`custom-${cv}`} value={cv}>
-                                {cv}
-                              </option>
-                            ))}
-                        </optgroup>
-                      )}
-                      {(ttsProvider === 'gemini_native' || ttsProvider === 'gemini_relay' || !ttsProvider) && (
-                        <optgroup label="Gemini 预置音色">
-                          {prebuiltVoices.map((pv) => (
-                            <option key={pv.id} value={pv.id}>
-                              {pv.name} ({pv.gender === 'male' ? '男' : '女'}·{pv.style})
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                      {openaiVoices.length > 0 && (
-                        <optgroup label="OpenAI 标准音色">
-                          {openaiVoices.map((ov) => (
-                            <option key={ov.id} value={ov.id}>
-                              {ov.name} ({ov.style})
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                    </select>
+                    />
                   </div>
 
                   {isOpenAITTS && (
