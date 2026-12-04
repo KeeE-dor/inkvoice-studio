@@ -25,6 +25,24 @@ from inkvoice.tts.gemini_tts import GeminiTTSClient
 router = APIRouter(prefix="/api", tags=["settings"])
 
 
+def _normalize_voice_gender(raw: str | None, fallback_text: str = "") -> str:
+    val = (raw or "").strip().lower()
+    if val in ("male", "m", "男", "男声"):
+        return "male"
+    if val in ("female", "f", "女", "女声"):
+        return "female"
+    if val in ("neutral", "other", "中性", "其他", "其它"):
+        return "neutral"
+    comb = fallback_text or ""
+    if any(k in comb for k in ("非人机械", "非人恶魔", "· 其他/", "· 中性/", "机械男音", "机械女音", "机械骑士", "机械老者", "狂躁机械")):
+        return "neutral"
+    if "· 男/" in comb or any(k in comb for k in ("男童", "老年男", "中年男", "青年男", "少年男", "糙汉", "猛男", "壮汉", "大叔", "老将军")):
+        return "male"
+    if "· 女/" in comb or any(k in comb for k in ("女童", "老年女", "中年女", "青年女", "少女", "御姐", "幼女", "老太太", "老奶奶", "老嬷嬷", "女将", "老板娘")):
+        return "female"
+    return "neutral"
+
+
 def _load_drama3_local_voices() -> list[dict[str, str]]:
     import json
     from inkvoice.config import BASE_DIR
@@ -38,7 +56,9 @@ def _load_drama3_local_voices() -> list[dict[str, str]]:
         if p.is_dir() and vf.is_file():
             try:
                 data = json.loads(vf.read_text(encoding="utf-8"))
-                items.append({"id": p.name, "name": str(data.get("name") or p.name)})
+                name = str(data.get("name") or p.name)
+                gender = _normalize_voice_gender(data.get("gender"), f"{p.name} {name}")
+                items.append({"id": p.name, "name": name, "gender": gender})
             except Exception:
                 continue
     items.sort(key=lambda x: x["name"])
@@ -59,6 +79,7 @@ def _load_indextts_local_voices() -> list[dict[str, str]]:
         return []
 
     labels: dict[str, str] = {}
+    genders: dict[str, str] = {}
     csv_path = voices_dir / "音色对照表.csv"
     if csv_path.is_file():
         try:
@@ -74,10 +95,18 @@ def _load_indextts_local_voices() -> list[dict[str, str]]:
                         labels[stem] = f"[{src}] {feat}"
                     elif feat:
                         labels[stem] = feat
+                    genders[stem] = _normalize_voice_gender(row.get("性别分类"), f"{src} {feat} {stem}")
         except Exception:
             pass
 
-    items = [{"id": stem, "name": labels.get(stem) or stem} for stem in sorted(stems)]
+    items = [
+        {
+            "id": stem,
+            "name": labels.get(stem) or stem,
+            "gender": genders.get(stem) or _normalize_voice_gender("", stem),
+        }
+        for stem in sorted(stems)
+    ]
     items.sort(key=lambda x: x["name"])
     return items
 

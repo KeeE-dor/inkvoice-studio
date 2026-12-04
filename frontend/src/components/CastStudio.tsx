@@ -23,8 +23,8 @@ interface Props {
   characters: Character[];
   prebuiltVoices: PrebuiltVoice[];
   openaiVoices: PrebuiltVoice[];
-  drama3Voices?: { id: string; name: string }[];
-  indexttsVoices?: { id: string; name: string }[];
+  drama3Voices?: { id: string; name: string; gender?: 'male' | 'female' | 'neutral' }[];
+  indexttsVoices?: { id: string; name: string; gender?: 'male' | 'female' | 'neutral' }[];
   ttsProvider: string;
   customVoicePool: string[];
   onRefreshAll: () => Promise<void>;
@@ -201,37 +201,81 @@ export const CastStudio: React.FC<Props> = ({
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
-  const voiceOptions = useMemo<VoiceOption[]>(() => {
-    const opts: VoiceOption[] = [];
+  const voiceOptions = useMemo<(VoiceOption & { gender: 'male' | 'female' | 'neutral' })[]>(() => {
+    const inferGender = (g: string | undefined, text: string): 'male' | 'female' | 'neutral' => {
+      if (g === 'male' || g === 'female' || g === 'neutral') return g;
+      if (/(非人|机械|其他\/|中性\/|恶魔)/.test(text)) return 'neutral';
+      if (/(· 男\/|男童|老年男|中年男|青年男|少年男|糙汉|猛男|大叔)/.test(text)) return 'male';
+      if (/(· 女\/|女童|老年女|中年女|青年女|少女|御姐|幼女|老太太|老奶奶|老嬷嬷)/.test(text)) return 'female';
+      return 'neutral';
+    };
+
+    const opts: (VoiceOption & { gender: 'male' | 'female' | 'neutral' })[] = [];
     if (ttsProvider === 'drama3' && (drama3Voices.length > 0 || customVoicePool.length > 0)) {
       for (const dv of drama3Voices) {
-        opts.push({ value: dv.id, label: dv.name, group: 'Drama 3 音色库', searchText: `${dv.name} ${dv.id}` });
+        opts.push({
+          value: dv.id,
+          label: dv.name,
+          group: 'Drama 3 音色库',
+          searchText: `${dv.name} ${dv.id}`,
+          gender: inferGender(dv.gender, `${dv.name} ${dv.id}`),
+        });
       }
       for (const cv of customVoicePool) {
         if (!drama3Voices.some((dv) => dv.id === cv)) {
-          opts.push({ value: cv, label: cv, group: 'Drama 3 音色库', searchText: cv });
+          opts.push({
+            value: cv,
+            label: cv,
+            group: 'Drama 3 音色库',
+            searchText: cv,
+            gender: inferGender(undefined, cv),
+          });
         }
       }
     }
     if (ttsProvider === 'openai_compatible' && (indexttsVoices.length > 0 || customVoicePool.length > 0)) {
       for (const iv of indexttsVoices) {
-        opts.push({ value: iv.id, label: iv.name, group: '本地标注音色库', searchText: `${iv.name} ${iv.id}` });
+        opts.push({
+          value: iv.id,
+          label: iv.name,
+          group: '本地标注音色库',
+          searchText: `${iv.name} ${iv.id}`,
+          gender: inferGender(iv.gender, `${iv.name} ${iv.id}`),
+        });
       }
       for (const cv of customVoicePool) {
         if (!indexttsVoices.some((iv) => iv.id === cv) && (indexttsVoices.length === 0 || !/^[0-9a-f]{8}-/i.test(cv))) {
-          opts.push({ value: cv, label: cv, group: '本地标注音色库', searchText: cv });
+          opts.push({
+            value: cv,
+            label: cv,
+            group: '本地标注音色库',
+            searchText: cv,
+            gender: inferGender(undefined, cv),
+          });
         }
       }
     }
     if (ttsProvider === 'gemini_native' || ttsProvider === 'gemini_relay' || !ttsProvider) {
       for (const pv of prebuiltVoices) {
-        const label = `${pv.name} (${pv.gender === 'male' ? '男' : '女'}·${pv.style})`;
-        opts.push({ value: pv.id, label, group: 'Gemini 预置音色', searchText: `${label} ${pv.desc || ''}` });
+        const label = `${pv.name} (${pv.gender === 'male' ? '男' : pv.gender === 'female' ? '女' : '其他'}·${pv.style})`;
+        opts.push({
+          value: pv.id,
+          label,
+          group: 'Gemini 预置音色',
+          searchText: `${label} ${pv.desc || ''}`,
+          gender: pv.gender,
+        });
       }
     }
     for (const ov of openaiVoices) {
       const label = `${ov.name} (${ov.style})`;
-      opts.push({ value: ov.id, label, group: 'OpenAI 标准音色', searchText: `${label} ${ov.desc || ''}` });
+      opts.push({
+        value: ov.id,
+        label,
+        group: 'OpenAI 标准音色',
+        searchText: `${label} ${ov.desc || ''}`,
+        gender: ov.gender,
+      });
     }
     return opts;
   }, [ttsProvider, drama3Voices, indexttsVoices, customVoicePool, prebuiltVoices, openaiVoices]);
@@ -505,7 +549,7 @@ export const CastStudio: React.FC<Props> = ({
                             {tier.label}
                           </span>
                           <span className="text-xs text-stone-400">
-                            {ch.gender === 'male' ? '男' : ch.gender === 'female' ? '女' : '中性'}
+                            {ch.gender === 'male' ? '男声' : ch.gender === 'female' ? '女声' : '其他'}
                           </span>
                         </div>
                         {ch.aliases.length > 0 && (
@@ -579,22 +623,22 @@ export const CastStudio: React.FC<Props> = ({
                       }
                       className="rounded-lg border border-stone-200 px-2 py-1.5"
                     >
-                      <option value="male">男声 (male)</option>
-                      <option value="female">女声 (female)</option>
-                      <option value="neutral">中性 (neutral)</option>
+                      <option value="male">男声</option>
+                      <option value="female">女声</option>
+                      <option value="neutral">其他（机械/非人等）</option>
                     </select>
                     <VoiceSearchSelect
                       value={ch.voice_id}
                       placeholder={
                         isDesigned
                           ? '当前使用 Voice Design 定制音色'
-                          : isOpenAITTS
-                          ? `搜索或选择音色（当前: ${ch.voice_id || '未指定'}）`
-                          : ch.voice_id
-                          ? `搜索音色（当前: ${ch.voice_id}）`
-                          : '搜索或切换音色...'
+                          : ch.gender === 'male'
+                          ? '搜索/选择男声音色...'
+                          : ch.gender === 'female'
+                          ? '搜索/选择女声音色...'
+                          : '搜索/选择其他音色（机械/非人）...'
                       }
-                      options={voiceOptions}
+                      options={voiceOptions.filter((o) => o.gender === ch.gender)}
                       onChange={(nextId) => {
                         if (nextId) {
                           handleUpdateField(ch.id, {
@@ -709,7 +753,7 @@ export const CastStudio: React.FC<Props> = ({
             >
               <option value="male">男声</option>
               <option value="female">女声</option>
-              <option value="neutral">中性</option>
+              <option value="neutral">其他（机械/非人等）</option>
             </select>
             <div className="flex justify-end gap-2">
               <button

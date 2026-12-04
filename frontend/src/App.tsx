@@ -75,8 +75,8 @@ export function App() {
   });
   const [prebuiltVoices, setPrebuiltVoices] = useState<PrebuiltVoice[]>([]);
   const [openaiVoices, setOpenaiVoices] = useState<PrebuiltVoice[]>([]);
-  const [drama3Voices, setDrama3Voices] = useState<{ id: string; name: string }[]>([]);
-  const [indexttsVoices, setIndexttsVoices] = useState<{ id: string; name: string }[]>([]);
+  const [drama3Voices, setDrama3Voices] = useState<{ id: string; name: string; gender?: 'male' | 'female' | 'neutral' }[]>([]);
+  const [indexttsVoices, setIndexttsVoices] = useState<{ id: string; name: string; gender?: 'male' | 'female' | 'neutral' }[]>([]);
 
   const [projects, setProjects] = useState<Project[]>([]);
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);

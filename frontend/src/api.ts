@@ -42,8 +42,8 @@ export const api = {
       settings: AppSettings;
       prebuilt_voices: PrebuiltVoice[];
       openai_voices: PrebuiltVoice[];
-      drama3_voices?: { id: string; name: string }[];
-      indextts_voices?: { id: string; name: string }[];
+      drama3_voices?: { id: string; name: string; gender?: 'male' | 'female' | 'neutral' }[];
+      indextts_voices?: { id: string; name: string; gender?: 'male' | 'female' | 'neutral' }[];
       allowed_inline_tags: string[];
       custom_voice_quota: number;
     }>('/api/settings'),
