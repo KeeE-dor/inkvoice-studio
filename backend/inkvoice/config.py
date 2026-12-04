@@ -55,6 +55,9 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "drama3_base_url": "http://127.0.0.1:8879",
     "emotion_intensity_enabled": "true",
     "thought_sfx_enabled": "true",
+    "voice_qc_enabled": "true",
+    "voice_qc_threshold": "0.65",
+    "voice_qc_max_retries": "2",
 }
 
 # OpenAI 兼容 TTS 常见标准音色

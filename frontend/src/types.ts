@@ -30,6 +30,9 @@ export interface AppSettings {
   drama3_base_url?: string;
   emotion_intensity_enabled?: string;
   thought_sfx_enabled?: string;
+  voice_qc_enabled?: string;
+  voice_qc_threshold?: string;
+  voice_qc_max_retries?: string;
 }
 
 export interface PrebuiltVoice {

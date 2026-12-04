@@ -39,6 +39,9 @@ class SettingsUpdate(BaseModel):
     drama3_base_url: str | None = None
     emotion_intensity_enabled: str | None = None
     thought_sfx_enabled: str | None = None
+    voice_qc_enabled: str | None = None
+    voice_qc_threshold: str | None = None
+    voice_qc_max_retries: str | None = None
 
 
 class ProjectCreate(BaseModel):

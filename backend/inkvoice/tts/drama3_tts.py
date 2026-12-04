@@ -27,13 +27,24 @@ def _drama3_delivery_params(
     style: str,
     emotion_intensity: int = 0,
     is_narrator: bool = False,
+    drift_retry_level: int = 0,
 ) -> tuple[str, float, float]:
-    """根据每句情绪强度与是否旁白，返回 (direction, temperature, top_p)。
+    """根据每句情绪强度、是否旁白与漂移补录档位，返回 (direction, temperature, top_p)。
 
     Drama 3 GGUF 默认 temperature=1.0, top_p=0.9，容易导致同角色音色漂移与用力过猛；
     这里按 0(自然) / 1(适度) / 2(激烈) 分级压低采样随机性并克制 direction。
+    drift_retry_level:
+      - 0: 正常合成
+      - 1: 轻度回拉（情绪降 1 档、降温收紧 top_p、强化音色锁定指令）
+      - >=2: 强锁音色兜底（清空 style、低温 0.45 / top_p 0.65）
     """
+    retry_lvl = max(0, int(drift_retry_level or 0))
+    if retry_lvl >= 2:
+        return "strictly preserve reference voice identity, steady natural tone", 0.45, 0.65
+
     level = max(0, min(2, int(emotion_intensity or 0)))
+    if retry_lvl == 1:
+        level = max(0, level - 1)
     clean_style = (style or "").strip()
 
     if level <= 0:
@@ -47,25 +58,30 @@ def _drama3_delivery_params(
             base = "natural, calm, keep reference voice consistent"
             temp, tp = 0.62, 0.75
         direction = f"{base}: {soft}" if soft else base
-        return direction, temp, tp
-
-    if level == 1:
+    elif level == 1:
         soft = _EXTREME_STYLE_WORDS_RE.sub("", clean_style)
         soft = re.sub(r"[,;]+", ",", soft)
         soft = re.sub(r"\s{2,}", " ", soft).strip(" ,;-")
         if is_narrator:
             base = "engaging storytelling, natural inflection, keep reference voice consistent"
             direction = f"{base}: {soft}" if soft else base
-            return direction, 0.70, 0.80
-        direction = f"subtle, natural, keep reference voice consistent: {soft}" if soft else "subtle, natural, keep reference voice consistent"
-        return direction, 0.66, 0.77
+            temp, tp = 0.70, 0.80
+        else:
+            direction = f"subtle, natural, keep reference voice consistent: {soft}" if soft else "subtle, natural, keep reference voice consistent"
+            temp, tp = 0.66, 0.77
+    else:
+        direction = (
+            f"keep reference voice consistent, {clean_style}"
+            if clean_style
+            else "expressive, keep reference voice consistent"
+        )
+        temp, tp = 0.74, 0.82
 
-    direction = (
-        f"keep reference voice consistent, {clean_style}"
-        if clean_style
-        else "expressive, keep reference voice consistent"
-    )
-    return direction, 0.74, 0.82
+    if retry_lvl == 1:
+        temp = max(0.50, round(temp - 0.12, 2))
+        tp = max(0.68, round(tp - 0.08, 2))
+        direction = f"strictly match reference speaker timbre and pitch, {direction}"
+    return direction, temp, tp
 
 
 def _load_voice_transcripts() -> dict[str, str]:
@@ -100,6 +116,7 @@ class Drama3TTSClient:
     handles_silence_retry = True
     supports_seed_offset = True
     supports_emotion_intensity = True
+    supports_drift_retry = True
     max_multi_speaker_voices = 3
 
     def __init__(
@@ -177,7 +194,7 @@ class Drama3TTSClient:
             up_id, trans = self._uploaded_refs[vid]
             return {"speaker": 0, "upload_id": up_id, "transcript": trans}
 
-        voices_dir = BASE_DIR / "index-tts" / "voices"
+        voices_dir = BASE_DIR / "voices"
         if voices_dir.exists():
             for ext in (".wav", ".mp3", ".flac", ".ogg", ".m4a"):
                 cand = voices_dir / f"{vid}{ext}"
@@ -203,6 +220,7 @@ class Drama3TTSClient:
         emotion_intensity: int = 0,
         emotion_zh: str = "",
         is_narrator: bool = False,
+        drift_retry_level: int = 0,
     ) -> bytes:
         clean_text = (text or "").strip()
         if not clean_text:
@@ -216,6 +234,7 @@ class Drama3TTSClient:
                 style,
                 emotion_intensity=emotion_intensity,
                 is_narrator=is_narrator,
+                drift_retry_level=drift_retry_level,
             )
 
             if binding is not None:

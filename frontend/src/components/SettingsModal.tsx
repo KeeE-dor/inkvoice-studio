@@ -837,6 +837,50 @@ export const SettingsModal: React.FC<Props> = ({ open, settings, onClose, onSave
                   ：在试听和导出时自动为心理活动台词叠加轻度广播剧内心空间混响（无损后处理，开关无需重录 TTS）。
                 </span>
               </label>
+              <div className="border-t border-stone-200/80 pt-2">
+                <label className="flex items-start gap-2 text-xs text-stone-700">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={form.voice_qc_enabled !== 'false'}
+                    onChange={(e) =>
+                      setForm({ ...form, voice_qc_enabled: e.target.checked ? 'true' : 'false' })
+                    }
+                  />
+                  <span>
+                    <strong className="font-medium text-stone-800">启用声纹相似度自动质检 + 漂移强锁重录（CAM++ CPU，0 显存）</strong>
+                    ：每句合成后自动与参考音频比对声纹相似度；低于阈值时自动换 Seed 并阶梯降温/降情绪/拆短句补录，择优保留最像的一版。
+                  </span>
+                </label>
+                {form.voice_qc_enabled !== 'false' && (
+                  <div className="mt-2 grid grid-cols-1 gap-2 pl-5 sm:grid-cols-2">
+                    <label className="block text-xs">
+                      <span className="mb-1 block font-medium text-stone-600">声纹相似度阈值（推荐 0.65，范围 0.50~0.85）</span>
+                      <input
+                        type="number"
+                        min={0.3}
+                        max={0.95}
+                        step={0.01}
+                        value={form.voice_qc_threshold ?? '0.65'}
+                        onChange={(e) => setForm({ ...form, voice_qc_threshold: e.target.value })}
+                        className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                      />
+                    </label>
+                    <label className="block text-xs">
+                      <span className="mb-1 block font-medium text-stone-600">漂移最大补录次数（0~3，推荐 2）</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={3}
+                        step={1}
+                        value={form.voice_qc_max_retries ?? '2'}
+                        onChange={(e) => setForm({ ...form, voice_qc_max_retries: e.target.value })}
+                        className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                      />
+                    </label>
+                  </div>
+                )}
+              </div>
             </div>
 
             {ttsStatus && (

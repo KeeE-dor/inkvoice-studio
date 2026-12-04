@@ -15,6 +15,7 @@ from typing import Any, Awaitable, Callable
 
 from inkvoice import db
 from inkvoice.audio.processor import concat_wav_bytes, normalize_wav_bytes, split_batched_wav_by_lines
+from inkvoice.audio.speaker_qc import get_speaker_verifier
 from inkvoice.llm.director import is_non_speech_divider
 from inkvoice.tts.factory import build_tts_client_from_settings
 from inkvoice.tts.text_norm import normalize_tts_for_speech, split_long_tts_text
@@ -37,7 +38,109 @@ def _make_silence_wav_bytes(duration_ms: int = 800, sample_rate: int = 24000) ->
 ProgressCallback = Callable[[int, int, str], Awaitable[None] | None]
 
 TAG_RE = re.compile(r"<[^<>]+>")
+_NON_PAUSE_TAG_RE = re.compile(r"<(?!\s*(?:short|long)\s+pause\s*>)[^<>]+>", re.IGNORECASE)
 PUNCT_RE = re.compile(r"[\s，。！？；：“”‘’「」『』、…—\-\(\)（）《》【】\[\]\.,!?;:'\"~·]+")
+
+
+def _strip_drift_prone_tags(text: str) -> str:
+    """在第 2 次强锁音色补录时剥离易诱发音色突变的气口标签，保留停顿标签。"""
+    cleaned = _NON_PAUSE_TAG_RE.sub("", text or "")
+    return re.sub(r"\s{2,}", " ", cleaned).strip()
+
+
+def _voice_qc_config(cfg: dict[str, Any]) -> tuple[bool, float, int]:
+    enabled = str(cfg.get("voice_qc_enabled", "true")).strip().lower() in ("1", "true", "yes", "on")
+    try:
+        threshold = float(cfg.get("voice_qc_threshold", "0.65") or 0.65)
+    except (TypeError, ValueError):
+        threshold = 0.65
+    threshold = max(0.30, min(0.95, threshold))
+    try:
+        max_retries = int(cfg.get("voice_qc_max_retries", "2") or 2)
+    except (TypeError, ValueError):
+        max_retries = 2
+    max_retries = max(0, min(3, max_retries))
+    return enabled, threshold, max_retries
+
+
+def _candidate_rank(acoustic_warn: str, sim: float | None, duration_ms: int) -> tuple[int, float, int]:
+    """候选音频择优排序：先保声学完整不漏读，再按声纹相似度最高，最后按时长。"""
+    return (0 if acoustic_warn else 1, sim if sim is not None else -1.0, duration_ms)
+
+
+def _merge_qc_warnings(acoustic_warn: str, sim: float | None, threshold: float) -> str:
+    parts: list[str] = []
+    if acoustic_warn:
+        parts.append(acoustic_warn)
+    if sim is not None and sim < threshold:
+        parts.append(f"疑似音色漂移(相似度 {sim:.2f}<{threshold:.2f}，已择优保留)")
+    return "；".join(parts)
+
+
+async def _score_voice_similarity(wav_bytes: bytes, voice_id: str, enabled: bool) -> float | None:
+    if not enabled or not wav_bytes or not (voice_id or "").strip():
+        return None
+    return await asyncio.to_thread(get_speaker_verifier().compute_similarity, wav_bytes, voice_id)
+
+
+async def _run_drift_rescue(
+    *,
+    orig_text: str,
+    voice_id: str,
+    speaker_name: str,
+    line_id: str,
+    initial_wav: bytes,
+    initial_dur: int,
+    initial_warn: str,
+    initial_sim: float | None,
+    threshold: float,
+    max_retries: int,
+    seed_base: int,
+    synth_attempt: Callable[[str, int, int], Awaitable[bytes]],
+) -> tuple[bytes, int, str, float | None, int]:
+    """当声纹相似度低于阈值时，执行阶梯式强锁音色补录并择优保留。"""
+    best_wav = initial_wav
+    best_dur = initial_dur
+    best_warn = initial_warn
+    best_sim = initial_sim
+    retries_used = 0
+
+    if initial_sim is None or initial_sim >= threshold or max_retries <= 0:
+        return best_wav, best_dur, _merge_qc_warnings(best_warn, best_sim, threshold), best_sim, 0
+
+    for retry_idx in range(1, max_retries + 1):
+        drift_level = min(2, retry_idx)
+        retry_text = _strip_drift_prone_tags(orig_text) if drift_level >= 2 else orig_text
+        if not retry_text.strip():
+            retry_text = orig_text
+        logger.warning(
+            "声纹漂移触发第 %d/%d 次强锁补录 line=%s speaker=%s sim=%.3f<%.2f drift_level=%d",
+            retry_idx,
+            max_retries,
+            line_id,
+            speaker_name or "旁白",
+            best_sim if best_sim is not None else -1.0,
+            threshold,
+            drift_level,
+        )
+        retries_used += 1
+        r_wav = await synth_attempt(retry_text, seed_base + retry_idx, drift_level)
+        r_dur, r_warn = check_audio_qc(r_wav, orig_text)
+        r_sim = await _score_voice_similarity(r_wav, voice_id, True)
+        logger.info(
+            "声纹补录结果 [%d/%d] line=%s sim=%s warn=%s",
+            retry_idx,
+            max_retries,
+            line_id,
+            f"{r_sim:.3f}" if r_sim is not None else "skip",
+            r_warn or "none",
+        )
+        if _candidate_rank(r_warn, r_sim, r_dur) > _candidate_rank(best_warn, best_sim, best_dur):
+            best_wav, best_dur, best_warn, best_sim = r_wav, r_dur, r_warn, r_sim
+        if not r_warn and (r_sim is None or r_sim >= threshold):
+            break
+
+    return best_wav, best_dur, _merge_qc_warnings(best_warn, best_sim, threshold), best_sim, retries_used
 
 
 def check_audio_qc(wav_bytes: bytes, tts_text: str) -> tuple[int, str]:
@@ -95,6 +198,7 @@ async def synthesize_single_line(line_id: str) -> dict[str, Any]:
 
     cfg = db.get_all_settings()
     intensity_enabled = str(cfg.get("emotion_intensity_enabled", "true")).strip().lower() in ("1", "true", "yes", "on")
+    voice_qc_enabled, voice_qc_threshold, voice_qc_max_retries = _voice_qc_config(cfg)
     client, _ = build_tts_client_from_settings()
     voice_id = line.get("voice_id") or "Charon"
     is_narrator = (line.get("speaker_name") or "").strip() == "旁白"
@@ -104,32 +208,58 @@ async def synthesize_single_line(line_id: str) -> dict[str, Any]:
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     spoken_text = normalize_tts_for_speech(line["tts_text"])
-    chunks = split_long_tts_text(spoken_text, max_chars=360)
 
-    def _build_kwargs(seg_text: str) -> dict[str, Any]:
+    def _build_kwargs(seg_text: str, seed_offset: int = 0, drift_retry_level: int = 0) -> dict[str, Any]:
         kw: dict[str, Any] = {
             "text": seg_text,
             "voice_id": voice_id,
             "style": "" if is_narrator else line.get("style", ""),
             "voice_prompt": line.get("voice_prompt", ""),
         }
+        if seed_offset and getattr(client, "supports_seed_offset", False):
+            kw["seed_offset"] = seed_offset
         if getattr(client, "supports_emotion_intensity", False):
             kw["emotion_intensity"] = eff_intensity
             kw["emotion_zh"] = (line.get("emotion_zh") or "").strip()
             kw["is_narrator"] = is_narrator
+        if drift_retry_level and getattr(client, "supports_drift_retry", False):
+            kw["drift_retry_level"] = drift_retry_level
         return kw
+
+    async def _synth_once(raw_text: str, seed_offset: int = 0, drift_retry_level: int = 0) -> bytes:
+        seg_spoken = normalize_tts_for_speech(raw_text)
+        chunks = split_long_tts_text(seg_spoken, max_chars=360)
+        if len(chunks) <= 1:
+            return await client.synthesize_line(**_build_kwargs(seg_spoken, seed_offset, drift_retry_level))
+        part_wavs = [
+            await client.synthesize_line(**_build_kwargs(seg, seed_offset, drift_retry_level))
+            for seg in chunks
+        ]
+        return concat_wav_bytes(part_wavs, pause_ms=120)
 
     if is_non_speech_divider(line["tts_text"]) or not spoken_text:
         sil_ms = max(600, min(1500, int(line.get("pause_after_ms") or 800)))
         wav_bytes = _make_silence_wav_bytes(sil_ms)
         duration_ms, warning = sil_ms, ""
     else:
-        if len(chunks) <= 1:
-            wav_bytes = await client.synthesize_line(**_build_kwargs(spoken_text))
-        else:
-            part_wavs = [await client.synthesize_line(**_build_kwargs(seg)) for seg in chunks]
-            wav_bytes = concat_wav_bytes(part_wavs, pause_ms=120)
+        wav_bytes = await _synth_once(line["tts_text"], seed_offset=0, drift_retry_level=0)
         duration_ms, warning = check_audio_qc(wav_bytes, line["tts_text"])
+        sim = await _score_voice_similarity(wav_bytes, voice_id, voice_qc_enabled)
+        if voice_qc_enabled and sim is not None:
+            wav_bytes, duration_ms, warning, sim, _ = await _run_drift_rescue(
+                orig_text=line["tts_text"],
+                voice_id=voice_id,
+                speaker_name=str(line.get("speaker_name") or "旁白"),
+                line_id=str(line["id"]),
+                initial_wav=wav_bytes,
+                initial_dur=duration_ms,
+                initial_warn=warning,
+                initial_sim=sim,
+                threshold=voice_qc_threshold,
+                max_retries=voice_qc_max_retries,
+                seed_base=0,
+                synth_attempt=_synth_once,
+            )
         wav_bytes = normalize_wav_bytes(wav_bytes)
     out_path.write_bytes(wav_bytes)
 
@@ -384,6 +514,7 @@ async def synthesize_project_chapters(
     client, concurrency = build_tts_client_from_settings()
     provider = str(cfg.get("tts_provider", "")).strip().lower()
     intensity_enabled = str(cfg.get("emotion_intensity_enabled", "true")).strip().lower() in ("1", "true", "yes", "on")
+    voice_qc_enabled, voice_qc_threshold, voice_qc_max_retries = _voice_qc_config(cfg)
     if provider == "drama3":
         multi_speaker_enabled = str(cfg.get("drama3_multi_speaker", "false")).strip().lower() in ("1", "true", "yes", "on")
     else:
@@ -486,6 +617,7 @@ async def synthesize_project_chapters(
         emotion_zh: str = "",
         is_narrator: bool = False,
         pause_after_ms: int = 800,
+        drift_retry_level: int = 0,
     ) -> bytes:
         spoken = normalize_tts_for_speech(text)
         if is_non_speech_divider(text) or not spoken:
@@ -506,6 +638,8 @@ async def synthesize_project_chapters(
                 kwargs["emotion_intensity"] = emotion_intensity
                 kwargs["emotion_zh"] = emotion_zh
                 kwargs["is_narrator"] = is_narrator
+            if drift_retry_level and getattr(client, "supports_drift_retry", False):
+                kwargs["drift_retry_level"] = drift_retry_level
             return await client.synthesize_line(**kwargs)
 
         if len(segments) <= 1:
@@ -541,10 +675,13 @@ async def synthesize_project_chapters(
                 )
                 if is_divider:
                     duration_ms, warn = max(600, min(1500, pause_hint)), ""
+                    sim: float | None = None
                 else:
                     duration_ms, warn = check_audio_qc(wav_bytes, ln["tts_text"])
+                    did_acoustic_retry = False
                     # 若声学 QC 触发异常（如漏读/截断；已内置静音重试的引擎跳过静音重录），自动换 seed 补录 1 次
                     if _should_retry_qc(client, warn):
+                        did_acoustic_retry = True
                         logger.warning("单句 QC 异常触发补录 line=%s speaker=%s warn=%s", ln["id"], ln.get("speaker_name"), warn)
                         retry_bytes = await _call_synth_line(
                             text=ln["tts_text"],
@@ -561,15 +698,47 @@ async def synthesize_project_chapters(
                         if not r_warn or r_dur > duration_ms:
                             wav_bytes, duration_ms, warn = retry_bytes, r_dur, r_warn
 
+                    sim = await _score_voice_similarity(wav_bytes, voice_id, voice_qc_enabled)
+                    if voice_qc_enabled and sim is not None:
+                        async def _retry_single(r_text: str, r_seed: int, r_drift_lvl: int) -> bytes:
+                            return await _call_synth_line(
+                                text=r_text,
+                                voice_id=voice_id,
+                                style=eff_style,
+                                voice_prompt=ln.get("voice_prompt", ""),
+                                seed_offset=r_seed,
+                                emotion_intensity=eff_int,
+                                emotion_zh=eff_emo_zh,
+                                is_narrator=is_narrator,
+                                pause_after_ms=pause_hint,
+                                drift_retry_level=r_drift_lvl,
+                            )
+
+                        wav_bytes, duration_ms, warn, sim, _ = await _run_drift_rescue(
+                            orig_text=ln["tts_text"],
+                            voice_id=voice_id,
+                            speaker_name=str(ln.get("speaker_name") or "旁白"),
+                            line_id=str(ln["id"]),
+                            initial_wav=wav_bytes,
+                            initial_dur=duration_ms,
+                            initial_warn=warn,
+                            initial_sim=sim,
+                            threshold=voice_qc_threshold,
+                            max_retries=voice_qc_max_retries,
+                            seed_base=1 if did_acoustic_retry else 0,
+                            synth_attempt=_retry_single,
+                        )
+
                 _persist_group_audio(p_dir, [ln], wav_bytes, duration_ms, warn)
                 logger.info(
-                    "合成完成 [%d/%d] 角色=%s 强度=%d 音频=%.1fs 耗时=%.1fs%s",
+                    "合成完成 [%d/%d] 角色=%s 强度=%d 音频=%.1fs 耗时=%.1fs%s%s",
                     completed + 1,
                     total,
                     ln.get("speaker_name") or "旁白",
                     eff_int,
                     duration_ms / 1000.0,
                     time.monotonic() - t_line,
+                    f" sim={sim:.2f}" if sim is not None else "",
                     f" warn={warn}" if warn else "",
                 )
                 if warn:
@@ -631,12 +800,97 @@ async def synthesize_project_chapters(
                     if not r_warn or r_dur > duration_ms:
                         wav_bytes, duration_ms, warn = retry_bytes, r_dur, r_warn
 
-                _persist_group_audio(p_dir, group, wav_bytes, duration_ms, warn, split_per_line=True)
-                if warn:
-                    warnings_cnt += len(group)
-                completed += len(group)
-                await _emit_progress()
-                return
+                if voice_qc_enabled and len(group) > 1:
+                    sliced = split_batched_wav_by_lines(wav_bytes, group)
+                    if sliced and len(sliced) == len(group):
+                        group_warns = 0
+                        for ln, (part_wav, part_dur) in zip(group, sliced):
+                            part_sim = await _score_voice_similarity(part_wav, voice_id, True)
+                            part_warn = warn
+                            if part_sim is not None and part_sim < voice_qc_threshold:
+                                ln_style = _effective_style(ln)
+                                ln_int = _effective_intensity(ln)
+                                ln_emo_zh = (ln.get("emotion_zh") or "").strip()
+                                ln_pause = int(ln.get("pause_after_ms") or 800)
+
+                                async def _rescue_sliced(
+                                    r_text: str,
+                                    r_seed: int,
+                                    r_drift_lvl: int,
+                                    _ln: dict[str, Any] = ln,
+                                    _st: str = ln_style,
+                                    _in: int = ln_int,
+                                    _ez: str = ln_emo_zh,
+                                    _ps: int = ln_pause,
+                                ) -> bytes:
+                                    return await _call_synth_line(
+                                        text=r_text,
+                                        voice_id=voice_id,
+                                        style=_st,
+                                        voice_prompt=_ln.get("voice_prompt", ""),
+                                        seed_offset=r_seed,
+                                        emotion_intensity=_in,
+                                        emotion_zh=_ez,
+                                        is_narrator=is_narrator,
+                                        pause_after_ms=_ps,
+                                        drift_retry_level=r_drift_lvl,
+                                    )
+
+                                part_wav, part_dur, part_warn, part_sim, _ = await _run_drift_rescue(
+                                    orig_text=ln["tts_text"],
+                                    voice_id=voice_id,
+                                    speaker_name=str(ln.get("speaker_name") or "旁白"),
+                                    line_id=str(ln["id"]),
+                                    initial_wav=part_wav,
+                                    initial_dur=part_dur,
+                                    initial_warn=part_warn,
+                                    initial_sim=part_sim,
+                                    threshold=voice_qc_threshold,
+                                    max_retries=voice_qc_max_retries,
+                                    seed_base=0,
+                                    synth_attempt=_rescue_sliced,
+                                )
+                                part_wav = normalize_wav_bytes(part_wav)
+                            out_path = p_dir / "audio" / ln["chapter_id"] / f"{ln['id']}.wav"
+                            out_path.parent.mkdir(parents=True, exist_ok=True)
+                            out_path.write_bytes(part_wav)
+                            db.update_script_line(
+                                ln["id"],
+                                audio_path=str(out_path),
+                                duration_ms=part_dur,
+                                synth_status="done",
+                                qc_warning=part_warn,
+                            )
+                            if part_warn:
+                                group_warns += 1
+                        warnings_cnt += group_warns
+                        completed += len(group)
+                        await _emit_progress()
+                        return
+                    # 无法切分时，对整段做声纹检查；若漂移则回退逐句合成以逐句强锁
+                    whole_sim = await _score_voice_similarity(wav_bytes, voice_id, True)
+                    if whole_sim is not None and whole_sim < voice_qc_threshold:
+                        logger.warning(
+                            "同角色合并段声纹漂移 (sim=%.3f<%.2f)，拆回逐句强锁合成 (%d 句)",
+                            whole_sim,
+                            voice_qc_threshold,
+                            len(group),
+                        )
+                        fallback_needed = True
+                    else:
+                        _persist_group_audio(p_dir, group, wav_bytes, duration_ms, warn, split_per_line=True)
+                        if warn:
+                            warnings_cnt += len(group)
+                        completed += len(group)
+                        await _emit_progress()
+                        return
+                else:
+                    _persist_group_audio(p_dir, group, wav_bytes, duration_ms, warn, split_per_line=True)
+                    if warn:
+                        warnings_cnt += len(group)
+                    completed += len(group)
+                    await _emit_progress()
+                    return
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
